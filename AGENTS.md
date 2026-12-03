@@ -20,9 +20,19 @@ Generated directories (`dist/`, `node_modules/`, `.build/`, `.toolchain/`, and `
 
 Use two-space indentation in TypeScript/JavaScript and four spaces in Rust. Use `camelCase` in browser code, `snake_case` in Rust, and descriptive kebab-case CSS classes. Keep UI text in clear Simplified Chinese. Avoid reformatting unrelated compact sections. Run `git diff --check` before committing.
 
+## UI Copy
+
+Keep UI copy concise. Prefer clear control labels, familiar interactions, and feedback shown when it is relevant. Remove fine print that repeats headings, buttons, or visible state. Keep guidance that helps users complete unfamiliar actions, recover from errors, or understand consequential changes.
+
 ## Testing Guidelines
 
 Add Rust unit tests beside the module they exercise using `#[cfg(test)]` and behavior-focused names. Test persistence, page selection, and PDF output with temporary data. For UI changes, build the frontend and manually verify narrow and desktop sizes. Never use installed-user data.
+
+## Required Review and Iteration
+
+For every implementation task, complete at least two substantive review-and-revision cycles after the initial version: inspect, criticize specific problems, revise, inspect again, and revise again. Inspect the final result before delivery. Do not count a build, a test run, or taking a screenshot as a revision. Do not manufacture unrelated changes to meet this requirement.
+
+For UI changes, inspect actual screenshots at desktop and narrow widths and in relevant interaction states. Assess theme consistency, hierarchy, density, alignment, typography, clipping, and overlapping controls. Record the problems found and the changes made in each cycle. Passing automated checks does not establish visual quality.
 
 ## Commit & Pull Request Guidelines
 

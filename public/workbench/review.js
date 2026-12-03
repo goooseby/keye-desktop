@@ -71,16 +71,16 @@ function previewMarkup(file) {
     <div class="preview-pager">${button('','previous','left','icon-button',stepTarget(-1)===null?'disabled aria-label="上一页"':'aria-label="上一页"')}
       <span>第 <strong>${page}</strong> / ${file.pages} 页</span>${button('','next','right','icon-button',stepTarget(1)===null?'disabled aria-label="下一页"':'aria-label="下一页"')}</div>
     <div class="preview-description"><span class="page-state ${excluded?'excluded':''}">${icon(excluded?'minus':'circleCheck')}${excluded?'此页已排除':'此页保留在 PDF 中'}</span>
-      <p>${excluded?'恢复后重新进入导出结果，原始画面始终保留。':crop?'当前预览已应用裁剪，原始画面可随时还原。':'单击缩略图预览，双击放大查看；放大后可裁剪。'}</p>
       ${button(excluded?'恢复此页':'排除此页','exclude',excluded?'refresh':'minus','button wide')}
       ${crop?button('还原裁剪','reset-crop','undo','text-button wide'):''}
     </div>
     <div class="preview-description"><h3>导出范围</h3><div class="kept-count"><strong>${file.pages-file.excluded.size}</strong><small>/ ${file.pages} 页</small></div>
-      <p>整理状态与导出状态独立，可以随时导出当前保留页。</p></div>
+    </div>
     <div class="shortcuts"><kbd>←</kbd> <kbd>→</kbd> 翻页　<kbd>E</kbd> 排除 / 恢复<br><kbd>Shift</kbd> 连选　<kbd>Ctrl Z</kbd> 撤销</div>`;
 }
 function selectPage(page) {
   if(!Number.isFinite(page))return;
+  if(viewerOpen()){Reader.finishText();Reader.cancelGesture();}
   ui.current=Math.max(1,Math.min(currentFile().pages,Math.trunc(page)));
   currentFile().lastPage=ui.current;
   if(WorkbenchBusiness.enabled)WorkbenchBusiness.pageVisited(ui.openFile,ui.current);
@@ -189,17 +189,29 @@ function undo() {
 }
 function showViewer() {
   const viewer=document.querySelector('#viewer');
-  renderViewer();if(!viewer.open)viewer.showModal();
+  const opening=!viewer.open;
+  renderViewer();if(opening)viewer.showModal();
   fitViewer();
+  if(opening&&!ui.crop)viewer.querySelector('.reader-stage')?.focus({preventScroll:true});
 }
 function closeViewer() {
   const viewer=document.querySelector('#viewer');
   if(!viewer?.open)return;
+  Reader.finishText();
+  Reader.cancelGesture();
   ui.crop=null;canvasObserver?.disconnect();viewer.close();
   if(ui.page==='editor')selectPage(ui.current);
   document.querySelector(`[data-preview="${ui.current}"]`)?.focus({preventScroll:true});
 }
 function renderViewer() {
+  if(!ui.crop)return Reader.render();
+  Reader.finishText();
+  Reader.cancelGesture();
+  document.querySelector('#viewer').classList.remove('reader-dialog');
+  document.querySelector('#viewer').classList.add('reader-cropping');
+  renderCropViewer();
+}
+function renderCropViewer() {
   const file=currentFile(), viewer=document.querySelector('#viewer'), cropping=!!ui.crop;
   const focus=WorkbenchMotion.focusKey(viewer),oldMode=viewer.dataset.cropping;
   const artworkKey=JSON.stringify([file.id,ui.current,file.crops.get(ui.current)||null,file.title]);
@@ -225,7 +237,7 @@ function renderViewer() {
     fitViewer();WorkbenchMotion.restoreFocus(viewer,focus,'crop');return;
   }
   canvasObserver?.disconnect();
-  viewer.innerHTML=`<div class="viewer-heading"><div><h2>${escapeHtml(file.title)}</h2><p>${escapeHtml(courseOf(file).name)} · 第 ${ui.current} / ${file.pages} 页</p></div>
+  viewer.innerHTML=`<div class="viewer-heading"><span class="reader-crop-mode" title="方向键微调选区，Enter 确认">${icon('crop')}裁剪</span><span class="reader-crop-title" title="${escapeHtml(file.title)}">${escapeHtml(file.title)}</span>
       <span class="spacer"></span><span class="viewer-hint">${cropping?'<kbd>方向键</kbd> 微调选区　<kbd>Enter</kbd> 确认':`<kbd>←</kbd> <kbd>→</kbd> 翻页　<kbd>E</kbd> 排除 / 恢复`}</span>${iconButton('close','关闭放大视图','close-viewer')}</div>
     <div class="viewer-stage"><div class="page-surface">${WorkbenchBusiness.enabled?ReviewMedia.canvas():slideSvg(file,ui.current,!cropping)}${cropping?`<div class="crop-overlay" id="crop-overlay"><div class="crop-region" style="left:${ui.crop.x*100}%;top:${ui.crop.y*100}%;width:${ui.crop.w*100}%;height:${ui.crop.h*100}%">${['nw','n','ne','e','se','s','sw','w'].map(handle=>`<i class="crop-handle ${handle}" data-crop-handle="${handle}"></i>`).join('')}</div></div>`:''}</div></div>
     <div class="viewer-footer ${cropping?'cropping':''}"><div class="crop-controls">
@@ -244,6 +256,7 @@ function renderViewer() {
   attachCrop();
 }
 function fitViewer() {
+  if(!ui.crop&&document.querySelector('#viewer.reader-dialog')){Reader.fit();return;}
   const stage=document.querySelector('.viewer-stage'),surface=stage?.querySelector('.page-surface');
   if(!stage||!surface||!viewerOpen())return;
   const fit=()=>{
@@ -319,6 +332,7 @@ function attachCrop() {
   });
 }
 function handleReviewKey(event) {
+  if(viewerOpen()&&Reader.key(event))return;
   if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='z'){event.preventDefault();undo();return;}
   if(event.ctrlKey||event.metaKey||event.altKey)return;
   if(event.key==='Escape'&&!ui.crop&&viewerOpen()){event.preventDefault();closeViewer();return;}

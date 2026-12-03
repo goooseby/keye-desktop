@@ -1,11 +1,42 @@
 param([switch]$BulletinsOnly, [switch]$CloseOnly)
 $ErrorActionPreference = 'Stop'
+if ($BulletinsOnly -and $CloseOnly) { throw '不能同时指定 -BulletinsOnly 和 -CloseOnly。' }
 $projectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../..')).Path
 Set-Location -LiteralPath $projectRoot
 . (Join-Path $PSScriptRoot '../env.ps1')
+$qaEnvironment = @{}
+foreach ($name in @('KEYE_DEV_DATA_DIR', 'WEBVIEW2_USER_DATA_FOLDER', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS')) {
+    $qaEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+}
+# Build this checkout before launching so an old executable cannot mask regressions.
+npm run build
+if ($LASTEXITCODE -ne 0) { throw '前端构建失败。' }
+cargo build --manifest-path src-tauri/Cargo.toml --locked
+if ($LASTEXITCODE -ne 0) { throw '桌面程序构建失败。' }
+$previewProcess = $null
+try {
+    $preview = Invoke-WebRequest 'http://127.0.0.1:5173/workbench.html' -TimeoutSec 2
+    if ($preview.Content -ne (Get-Content -LiteralPath 'dist/workbench.html' -Raw)) { throw '端口 5173 的内容与当前构建不一致，请停止占用该端口的服务。' }
+} catch {
+    if ($_.Exception.Message -like '*内容与当前构建不一致*') { throw }
+    $vitePath = Join-Path $projectRoot 'node_modules/vite/bin/vite.js'
+    $previewProcess = Start-Process -FilePath (Get-Command node).Source -ArgumentList @("`"$vitePath`"", 'preview', '--host', '127.0.0.1', '--port', '5173', '--strictPort') -WindowStyle Hidden -PassThru
+}
+try {
+    $serving = $false
+    for ($attempt=0; $attempt -lt 40; $attempt++) {
+        try { $preview = Invoke-WebRequest 'http://127.0.0.1:5173/workbench.html' -TimeoutSec 1; $serving = $preview.Content -eq (Get-Content -LiteralPath 'dist/workbench.html' -Raw); if ($serving) { break } } catch { }
+        Start-Sleep -Milliseconds 250
+    }
+    if (-not $serving) { throw '当前构建的预览服务未能启动。' }
 # A distinct WebView profile avoids sharing the normal development debugger.
-$qaRoot = (python (Join-Path $PSScriptRoot 'workbench-fixture.py')).Trim()
-if ($LASTEXITCODE -ne 0) { throw '无法创建隔离测试资料库。' }
+if ($CloseOnly) {
+    $qaRoot = Join-Path $projectRoot ('.build/workbench-qa-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+    New-Item -ItemType Directory -Path $qaRoot | Out-Null
+} else {
+    $qaRoot = (python (Join-Path $PSScriptRoot 'workbench-fixture.py')).Trim()
+    if ($LASTEXITCODE -ne 0) { throw '无法创建隔离测试资料库。' }
+}
 if ((Split-Path -Parent $qaRoot) -ne (Join-Path $projectRoot '.build')) { throw '测试目录越出 .build。' }
 $env:KEYE_DEV_DATA_DIR = $qaRoot
 $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $qaRoot 'webview'
@@ -57,4 +88,8 @@ try {
   if (-not $qaProcess.WaitForExit(5000)) { throw '窗口关闭后开发进程未退出。' }
 } finally {
   if (Get-Process -Id $qaProcess.Id -ErrorAction SilentlyContinue) { Stop-Process -Id $qaProcess.Id }
+}
+} finally {
+    if ($previewProcess -and -not $previewProcess.HasExited) { Stop-Process -Id $previewProcess.Id }
+    foreach ($name in $qaEnvironment.Keys) { [Environment]::SetEnvironmentVariable($name, $qaEnvironment[$name], 'Process') }
 }

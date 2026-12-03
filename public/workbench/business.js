@@ -15,7 +15,7 @@ const WorkbenchBusiness = (() => {
   const missing=(file,page)=>file?.missingPages?.some(item=>item.page===page);
   function apply(next,{owned=false}={}) {
     const switched=snapshot&&snapshot.settings.libraryDir!==next.settings.libraryDir;
-    if(switched){reviewQueue=[];closeViewer();WorkspaceTabs.reset();libraryScroll.clear();reviewUi.scrolls.clear();ui.selected.clear();ui.focused=null;ui.scope='all';ui.query='';ui.downloadDraft={};}
+    if(switched){reviewQueue=[];closeViewer();Reader.reset();WorkspaceTabs.reset();libraryScroll.clear();reviewUi.scrolls.clear();ui.selected.clear();ui.focused=null;ui.scope='all';ui.query='';ui.downloadDraft={};}
     const previous=new Map(files.map(file=>[file.id,file]));
     const mapped=next.materials.map(material=>{
       const old=switched?null:previous.get(material.id);
@@ -188,6 +188,7 @@ const WorkbenchBusiness = (() => {
     connect:()=>execute(ui.connected?'logout':'login'),reconnect:()=>execute('login'),
     'login-home':()=>execute('loginControl',{action:'home'}),'login-reload':()=>execute('loginControl',{action:'reload'}),'login-check':async()=>{const found=await execute('loginControl',{action:'check'});if(found===false)notify('尚未检测到完整登录状态，请继续在登录窗口操作。');},
     scan:runScan,
+    'transcript-tool':()=>openTranscriptTool(call, ui.scanned ? scanRows() : [], ui.connected),
     download:async()=>{const ids=[...ui.scanSelected].filter(id=>!unavailable(id));if(!ids.length)return;const result=await execute('download',{ids,direct:!!ui.scanDirectExport});if(result){ui.scanSelected.clear();navigate('tasks');}},
     pause:el=>execute('task',{id:el.dataset.taskId,action:'toggle'}),'cancel-task':el=>execute('task',{id:el.dataset.taskId,action:'cancel'}),'retry-task':el=>execute('task',{id:el.dataset.taskId,action:'retry'}),
     'open-output':el=>execute('openExport',{id:el.dataset.targetFile}),
@@ -196,7 +197,7 @@ const WorkbenchBusiness = (() => {
     'update-check':()=>execute('updatePreferences',{autoCheck:!ui.updateCheck}),
     'export-dir':()=>execute('chooseExportDir'),
     'library-dir':()=>showDialog('切换资料库',`<p>当前资料库：${escapeHtml(snapshot.settings.libraryDir)}</p><p>原目录资料会保留，不会自动搬迁。请先等待后台任务完成。</p>`,button('取消','close-dialog','','button')+button('选择资料库','choose-library','folder','primary')),
-    'choose-library':async()=>{dialog.close();await flushPages();await execute('chooseLibrary');},
+    'choose-library':async()=>{dialog.close();await Reader.flush();await flushPages();await execute('chooseLibrary');},
     'open-library':()=>execute('openLibrary'),
     'save-download-settings':()=>{
       const data={};for(const key of ['timeout','retries','sleepMs']){const input=document.getElementById('setting-'+key);if(!input.checkValidity())return input.reportValidity();data[key]=Number(input.value);}
@@ -236,9 +237,9 @@ const WorkbenchBusiness = (() => {
       if(typeof WorkbenchBulletins!=='undefined')WorkbenchBulletins.start(service);
     }catch(reason){root.innerHTML=`<div class="empty"><h2>资料库打开失败</h2><p>${escapeHtml(reason?.message||String(reason))}</p></div>`;}
   }
-  async function prepareClose(){if(!canLeave())return false;if(exporting){notify('正在导出 PDF，请完成后再关闭。');return false;}try{await flushPages();return true;}catch(reason){error(reason);return false;}}
+  async function prepareClose(){if(!canLeave())return false;if(exporting){notify('正在导出 PDF，请完成后再关闭。');return false;}try{Reader.finishText();await Reader.flush();await flushPages();return true;}catch(reason){error(reason);return false;}}
   window.prepareWorkbenchClose=prepareClose;
-  return {enabled,start,handleAction,commit,artwork,missing,pageVisited,opened,canLeave,scanRows,unavailable,coursePending,saveSetting,exportDialog,refresh,flushPages,
+  return {enabled,start,handleAction,commit,artwork,missing,pageVisited,opened,canLeave,scanRows,unavailable,coursePending,saveSetting,exportDialog,refresh,flushPages,saveAnnotations:data=>call('pageAnnotations',data),
     startReview,completeReview,reviewContext,endReview:()=>{reviewQueue=[];},
     invalidateScan:()=>{scannedRange=null;scheduleScan();},
     canCrop:file=>fullDimensions.has(file.id+':'+ui.current)||!!KeyePageImages.peek(file.media?.[ui.current-1]?.src),

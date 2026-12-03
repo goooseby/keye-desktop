@@ -41,5 +41,5 @@ const ReviewMedia = (() => {
   function viewer(stage,file,page,raw){paint(stage,file,page,{raw,onReady:()=>{
     fitViewer();KeyePageImages.preload([page+1,page-1,page+2,page-2].map(p=>file.media?.[p-1]?.src));
   }});}
-  return {canvas,capture,hydrate,preview,viewer,reset:()=>{observer?.disconnect();retained=null;}};
+  return {canvas,capture,hydrate,preview,viewer,thumbnail:(stage,file,page)=>paint(stage,file,page,{thumb:true,onReady:()=>{const bitmap=stage.querySelector('canvas');if(bitmap?.width>1)stage.style.aspectRatio=`${bitmap.width} / ${bitmap.height}`;}}),reset:()=>{observer?.disconnect();retained=null;}};
 })();

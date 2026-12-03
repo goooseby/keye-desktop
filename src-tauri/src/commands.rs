@@ -78,6 +78,8 @@ fn dispatch(app:&AppHandle, lib:&Library, command:&str, data:&Value)->Result<Val
         "logout" => {let state=app.state::<AppState>();let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;runtime.auth=None;runtime.courses.clear();runtime.scanned=false;runtime.login_status.clear();drop(runtime);sync(app,lib)?;Ok(json!(true))}
         "scan" => scan(app,lib,data),
         "download" => download(app,lib,data),
+        "fetchTranscript" => fetch_transcript(app, lib, data),
+        "saveTranscript" => save_transcript(data),
         "saveCourse" => {let mut input=data.clone();input["requireExisting"]=json!(data["id"].as_str().is_some_and(|id|!id.is_empty()));let c=lib.save_course(&input)?;sync(app,lib)?;Ok(c)}
         "scheduleCourseDeletion" => {
             let state=app.state::<AppState>();
@@ -99,6 +101,7 @@ fn dispatch(app:&AppHandle, lib:&Library, command:&str, data:&Value)->Result<Val
             lib.set_setting("reviewQueue",&data["ids"])?;sync(app,lib)?;Ok(json!(true))}
         "materialNote" => {lib.update_material(required(data,"id")?,&json!({"note":text(data,"note").trim().chars().take(120).collect::<String>()}))?;sync(app,lib)?;Ok(json!(true))}
         "pageState" => {lib.page_state(required(data,"id")?,&data["excluded"],&data["crops"],&data["revision"])?;sync(app,lib)?;Ok(json!(true))}
+        "pageAnnotations" => lib.page_annotations(required(data,"id")?,data),
         "openMaterial" => {let mid=required(data,"id")?;if lib.get_material(mid)?["deleted"]==true{return Err("请先恢复课件。".into());}lib.set_setting("lastMaterial",&json!(mid))?;Ok(json!(true))}
         "lastPage" => {let mid=required(data,"id")?;let m=lib.get_material(mid)?;let page=data["page"].as_u64().unwrap_or(1).clamp(1,m["pages"].as_u64().unwrap_or(1));lib.update_material(mid,&json!({"lastPage":page}))?;Ok(json!(true))}
         "trash" => {lib.update_material(required(data,"id")?,&json!({"deleted":data["deleted"]==true,"touched":timestamp()}))?;sync(app,lib)?;Ok(json!(true))}
@@ -244,7 +247,7 @@ fn login(app:&AppHandle,lib:&Library)->Result<Value,String>{
         let _=sync(app,lib);return Err(error);
     }
     {let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;
-        runtime.login_window=Some(label.clone());runtime.login_status="登录窗口已打开；请在网页完成登录。若窗口空白或关闭，可再次点击连接平台重试。".into();}
+        runtime.login_window=Some(label.clone());runtime.login_status="请在登录窗口完成登录。".into();}
     sync(app,lib)?;
     let app_handle=app.clone();
     std::thread::spawn(move||{
@@ -254,7 +257,7 @@ fn login(app:&AppHandle,lib:&Library)->Result<Value,String>{
             if check_login_cookies(&app_handle,&label,false).unwrap_or(false){return;}
         }
         let state=app_handle.state::<AppState>();
-        if let Ok(mut runtime)=state.runtime.lock(){if runtime.login_window.as_deref()==Some(&label){runtime.login_window=None;if runtime.auth.is_none(){runtime.login_status="登录窗口已关闭或等待超时；请点击连接平台重试。".into();}}}
+        if let Ok(mut runtime)=state.runtime.lock(){if runtime.login_window.as_deref()==Some(&label){runtime.login_window=None;if runtime.auth.is_none(){runtime.login_status="登录已中断，请重试。".into();}}}
         if let Ok(library)=state.library.read(){let _=sync(&app_handle,&library);};
     });
     Ok(json!(true))
@@ -359,7 +362,7 @@ fn check_login_cookies(app:&AppHandle,label:&str,manual:bool)->Result<bool,Strin
         let newly_connected={let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;
             if runtime.login_window.as_deref()!=Some(label){return Ok(false);}
             let fresh=runtime.auth.as_ref().is_none_or(|old|old.user!=auth.user||old.tenant!=auth.tenant||old.jwt!=auth.jwt);
-            runtime.auth=Some(auth);runtime.login_window=None;runtime.login_status="已连接学校平台；登录窗口已自动关闭。".into();
+            runtime.auth=Some(auth);runtime.login_window=None;runtime.login_status.clear();
             if fresh{runtime.scanned=false;runtime.courses.clear();}fresh};
         if let Ok(library)=state.library.read(){let _=sync(app,&library);}
         if newly_connected{let _=app.emit("notice","已连接学校平台，正在自动扫描课表。");}
@@ -373,6 +376,43 @@ fn check_login_cookies(app:&AppHandle,label:&str,manual:bool)->Result<bool,Strin
     }
     Ok(false)
 }
+fn fetch_transcript(app: &AppHandle, lib: &Library, data: &Value) -> Result<Value, String> {
+    let id = required(data, "id")?;
+    let state = app.state::<AppState>();
+    let (auth, lesson) = {
+        let runtime = state.runtime.lock().map_err(|_| "运行状态无法读取。")?;
+        let auth = runtime.auth.clone().ok_or("请先连接学校平台。")?;
+        let lesson = runtime.courses.iter().find(|row| row["id"] == id)
+            .cloned().ok_or("课次不在当前扫描结果中，请重新扫描。")?;
+        (auth, lesson)
+    };
+    let sub_id = required(&lesson, "sub_id")?;
+    let settings = lib.setting("settings", json!({}))?;
+    let client = crate::platform::client(&auth, settings["timeout"].as_u64().unwrap_or(30))?;
+    let transcript = crate::platform::transcript(&client, sub_id)?;
+    let title: String = safe_name(text(&lesson, "title")).chars().take(72).collect();
+    let name = format!("{title} {} 课次 {sub_id} 语音识别", text(&lesson, "day"));
+    Ok(json!({"text":transcript.lines.join("\n"),"segments":transcript.lines.len(),"name":name}))
+}
+
+fn save_transcript(data: &Value) -> Result<Value, String> {
+    let transcript = required(data, "text")?;
+    let filename = format!("{}.txt", safe_name(required(data, "name")?));
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("导出语音识别文字")
+        .add_filter("文本文档", &["txt"])
+        .set_file_name(filename)
+        .save_file()
+    else { return Ok(json!(false)); };
+    let staged = path.with_file_name(format!(".keye-{}.tmp", uuid::Uuid::new_v4().simple()));
+    let save = fs::write(&staged, format!("{transcript}\n")).and_then(|_| fs::rename(&staged, &path));
+    if let Err(error) = save {
+        let _ = fs::remove_file(&staged);
+        return Err(format!("无法保存语音识别文字：{error}"));
+    }
+    Ok(json!(true))
+}
+
 fn run_download(app:AppHandle,lib:Arc<Library>,auth:crate::platform::Auth,mut task:Value,control:Arc<TaskControl>,gate:Arc<(Mutex<usize>,Condvar)>,parallel:usize,timeout:u64){
     let id=text(&task,"id").to_string();
     let course=task["course"].clone();

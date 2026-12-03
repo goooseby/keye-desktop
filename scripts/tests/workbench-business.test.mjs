@@ -9,7 +9,7 @@ function fixture(){
   let rejectSave=false,release=null;
   const context=vm.createContext({console,setTimeout,clearTimeout,document:{documentElement:{dataset:{business:'live'}},querySelectorAll:()=>[],querySelector:()=>null},window:{},
     files:[],courses:[],ui:{page:'library',recent:[],selected:new Set(),scanSelected:new Set(),scope:'all'},reviewUi:{selected:new Set(),scrolls:new Map()},libraryScroll:new Map(),
-    WorkspaceTabs:{reset(){},reconcile(){}},render(){},renderTasks(){},closeViewer(){},notify:message=>notices.push(message),root:{},icon:()=>'',escapeHtml:String});
+    WorkspaceTabs:{reset(){},reconcile(){}},Reader:{finishText(){},async flush(){},reset(){}},render(){},renderTasks(){},closeViewer(){},notify:message=>notices.push(message),root:{},icon:()=>'',escapeHtml:String});
   const run=code=>vm.runInContext(code,context);
   context.openFile=(id)=>{run(`ui.page='editor';ui.openFile=${JSON.stringify(id)}`);};
   context.currentFile=()=>run('files.find(file=>file.id===ui.openFile)');
@@ -30,6 +30,16 @@ function fixture(){
   return {source,context,run,calls,notices,listeners,start:()=>run('WorkbenchBusiness').start(service),reject:()=>{rejectSave=true;},delay:()=>{release=true;},release:()=>release(),json:code=>JSON.parse(run(`JSON.stringify(${code})`))};
 }
 test('null review/export revisions are pending and unexported',async()=>{const f=fixture();await f.start();assert.equal(f.run('files[0].review'),'pending');assert.equal(f.run('files[0].exported'),false);assert.equal(f.run('courses[0].id'),'unfiled');});
+
+test('closing waits for reading annotations and prevents exit on save failure',async()=>{
+  const f=fixture();await f.start();let release;let settled=false;
+  f.context.Reader.flush=()=>new Promise(resolve=>{release=resolve;});
+  const closing=f.context.window.prepareWorkbenchClose().then(result=>{settled=true;return result;});
+  await new Promise(resolve=>setTimeout(resolve,0));assert.equal(settled,false);
+  release();assert.equal(await closing,true);
+  f.context.Reader.flush=async()=>{throw Error('标注保存失败');};
+  assert.equal(await f.context.window.prepareWorkbenchClose(),false);assert.ok(f.notices.includes('标注保存失败'));
+});
 test('stale export is not displayed as current',async()=>{const f=fixture();f.source.materials[0].exported=true;f.source.materials[0].exportRevision=0;f.source.materials[0].revision=1;await f.start();assert.equal(f.run('files[0].exported'),false);});
 test('import names remain intact and downloaded tabs include lecture date',async()=>{const f=fixture();f.source.materials[0].source='import';f.source.materials[0].topic='课堂课件';await f.start();assert.equal(f.run('files[0].title'),'真实课件');f.source.materials[0].source='download';await f.run('WorkbenchBusiness.refresh()');assert.equal(f.run('files[0].title'),'2026-11-01 · 真实课件');});
 test('page-state translation preserves normalized crop order and precision',async()=>{const f=fixture();await f.start();const value=f.json('WorkbenchModel.pageState(files[0],new Set([3,1]),new Map([[2,{x:.123456789,y:.2,w:.5,h:.6}]]))');assert.deepEqual(value,{id:'a',revision:0,excluded:[1,3],crops:{2:[.123457,.2,.5,.6]}});});
@@ -45,3 +55,21 @@ test('partially selected courses expose an indeterminate group state',async()=>{
 test('explicit review queue advances chronologically and returns to its scope',async()=>{const f=fixture();f.source.materials.push({...structuredClone(f.source.materials[0]),id:'b',day:'2026-11-02'});await f.start();f.run(`ui.scope='course-one';WorkbenchBusiness.startReview([...files].reverse())`);assert.equal(f.run('ui.openFile'),'a');await f.run('WorkbenchBusiness.completeReview()');assert.equal(f.run('ui.openFile'),'b');await f.run('WorkbenchBusiness.completeReview()');assert.equal(f.run('ui.page'),'library');assert.equal(f.run('ui.scope'),'course-one');});
 test('failed completion preserves review queue and current document',async()=>{const f=fixture();await f.start();f.run('WorkbenchBusiness.startReview(files)');f.reject();await f.run('WorkbenchBusiness.completeReview()');assert.equal(f.run('ui.openFile'),'a');assert.equal(f.run('WorkbenchBusiness.reviewContext(files[0]).active'),true);});
 test('ordinary review completion does not invent a queue',async()=>{const f=fixture();await f.start();f.run(`ui.page='editor';ui.openFile='a'`);await f.run('WorkbenchBusiness.completeReview()');assert.equal(f.run('ui.page'),'editor');assert.equal(f.run('WorkbenchBusiness.reviewContext(files[0]).active'),false);});
+
+test('closing flushes the latest page of each open document before allowing exit',async()=>{
+  const f=fixture();f.source.materials.push({...structuredClone(f.source.materials[0]),id:'b'});await f.start();
+  f.run(`files[0].lastPage=2;WorkbenchBusiness.pageVisited('a',1);WorkbenchBusiness.pageVisited('a',2);files[1].lastPage=3;WorkbenchBusiness.pageVisited('b',3)`);
+  assert.equal(await f.context.window.prepareWorkbenchClose(),true);
+  assert.deepEqual(JSON.parse(JSON.stringify(f.calls.filter(call=>call.command==='lastPage').map(call=>call.data))),[{id:'a',page:2},{id:'b',page:3}]);
+  await new Promise(resolve=>setTimeout(resolve,280));
+  assert.equal(f.calls.filter(call=>call.command==='lastPage').length,2,'Flushed timers do not write again');
+});
+
+test('closing waits for page-state persistence rather than losing an in-flight edit',async()=>{
+  const f=fixture();await f.start();f.delay();
+  const saving=f.run('WorkbenchBusiness.commit(files[0],new Set([2]),new Map())');
+  assert.equal(await f.context.window.prepareWorkbenchClose(),false);
+  f.release();await saving;
+  assert.equal(await f.context.window.prepareWorkbenchClose(),true);
+  assert.deepEqual([...f.source.materials[0].excluded],[2]);
+});

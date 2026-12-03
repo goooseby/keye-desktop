@@ -36,4 +36,4 @@ pwsh -NoProfile -File scripts/publish-announcements.ps1
 
 开发构建不会自动联网或执行正式更新；可以手动查看真实公告。回归测试使用独立 `.build/workbench-qa-*` 资料库，模拟更新结果不执行安装。
 
-策略测试：`node --test scripts/dev/bulletin-policy.test.mjs`。真实窗口专项检查：`pwsh -NoProfile -File scripts/dev/test-workbench-live.ps1 -BulletinsOnly`；检查真实 HTTPS 公告、已读持久化、自动弹窗调度、下载失败、离线缓存、键盘隔离与三种宽度，版本更新结果使用隔离样例，不执行安装。
+策略测试：`node --test scripts/tests/bulletin-policy.test.mjs`。真实窗口专项检查：`pwsh -NoProfile -File scripts/dev/test-workbench-live.ps1 -BulletinsOnly`；公告和更新使用固定样例，检查自动弹窗调度、下载失败、离线缓存、键盘隔离与三种宽度，不依赖线上公告内容、不执行安装；已读持久化由 Rust 临时目录测试验证。

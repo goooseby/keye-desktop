@@ -31,7 +31,7 @@ Tauri 的 `useLocalToolsDir` 已启用。日常开发默认不构建安装包；
 
 仓库只保留 Windows 打包所需的 `icon.ico` 和源 SVG。Tauri 图标命令生成的 Android、iOS 等变体留在本地但不入库，需要扩展平台时可用 `npx tauri icon public/app-icon.svg` 重新生成。
 
-`scripts/check.ps1` 执行前端构建与 Rust 编译检查。`scripts/build.ps1` 编译应用程序本体，不制作安装包；`scripts/package.ps1` 制作签名 NSIS 安装包和更新清单。安装、卸载与应用内更新仍需实机验收。
+`pwsh -NoProfile -File scripts/check.ps1` 执行前端构建、Node 单元测试、Rust 编译检查和库测试；缺少 Rust 工具链或任何检查失败都会返回失败。加 `-Desktop` 会再构建当前桌面程序，启动隔离窗口，实际点击右上角关闭按钮并确认进程退出。`scripts/build.ps1` 编译应用程序本体，不制作安装包；`scripts/package.ps1` 制作签名 NSIS 安装包和更新清单。安装、卸载与应用内更新仍需实机验收。
 
 ## 恢复和清理
 
@@ -45,19 +45,19 @@ Tauri 的 `useLocalToolsDir` 已启用。日常开发默认不构建安装包；
 
 官方安装说明：[Tauri Windows 前置条件](https://v2.tauri.app/start/prerequisites/)、[Rustup](https://rustup.rs/)、[WebView2 分发](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution)。
 
-## 界面回归脚本
-
-`scripts/dev/` 下的脚本通过 WebView2 调试端口驱动正在运行的开发版，检查容易回归的界面行为，输出 JSON 断言：
+## 自动测试与窗口回归
 
 ```powershell
-.\scripts\inspect.ps1                  # 带调试端口（9222）启动开发版
-node scripts\dev\check-pages.mjs       # 逐页冒烟：资料库三个状态、课程页、整理页、浮层、导出与帮助
-node scripts\dev\check-navigation.mjs  # 翻页范围与浮层置灰
-node scripts\dev\check-crop.mjs        # 裁剪落库、呈现同步、还原、撤销、批量应用
-node scripts\dev\check-crop-ui.mjs     # 裁剪模式纯度与勾选不丢
-node scripts\dev\check-crop-flicker.mjs# 勾选时已裁剪缩略图不闪回原图
+npm test                                           # 离线 Node 测试，不启动窗口
+pwsh -NoProfile -File scripts/check.ps1             # 前端构建 + Node 测试 + Rust 测试
+pwsh -NoProfile -File scripts/check.ps1 -Desktop    # 再验证原生关闭按钮
+pwsh -NoProfile -File scripts/dev/test-workbench-live.ps1 # 完整工作台窗口回归
 ```
 
-脚本只读取界面状态，不改资料库；`check-crop` 不执行真实导出（导出尺寸由 `cargo test` 的 PDF 测试断言）。界面模块划分与改动约定见 [ARCHITECTURE.md](ARCHITECTURE.md#界面结构)。
+`scripts/tests/` 只放离线单元测试，`npm test` 自动发现该目录中的测试，不会误启动窗口或连接正式更新源。覆盖保存失败与撤销、连续整理、图片缓存和裁剪、超时重试、公告与更新策略、安装兼容，以及窗口关闭时的保存保护、重复请求和销毁权限。旧界面的整理与更新策略测试继续保留；重复的旧图片测试已合并到共用图片测试中。
 
-更新策略无需运行窗口即可回归：`node --test scripts/dev/update-policy.test.mjs` 覆盖忽略版本、24 小时提醒、`NEW` 常驻与直达日志、并发检查、离线、开发版禁用和安装前任务保护；它使用模拟更新结果，不发布版本、不访问正式更新源、不执行安装。Rust 的 `updates::tests` 验证偏好持久化与资料库配置互不影响。
+`scripts/dev/` 保留需要真实窗口的检查及调试工具。已删除依赖旧入口、直接操作日常开发资料库的 `check-pages`、`check-navigation` 和 `check-crop*` 脚本；其主要行为由当前工作台的隔离回归和 Rust PDF 测试验证。
+
+窗口回归自动构建当前代码并启动预览服务；若 5173 已有服务，先核对页面与当前构建一致。测试只关闭自己启动的服务和应用，资料保存在独立 `.build/workbench-qa-*` 目录，报告在 `.build/workbench-review/`。关闭专项不需要 Python；完整窗口回归需要 Python 与 Pillow，公告和更新使用固定样例，不请求线上公告或安装更新。关闭测试使用真实鼠标输入，检查按钮命中、保存阻止关闭、重复点击、异常后重试、页面重绘后的按钮以及最终进程退出。
+
+示例多标签交互的 `workbench-tabs.test.mjs` 仍作为可选设计检查，不纳入默认测试。调试工具 `scripts/inspect.ps1` 使用 9222 端口；隔离窗口测试使用 9223，不连接日常开发窗口。Rust 库测试使用临时目录，覆盖资料持久化、缺页迁移和 PDF 导出的页数、裁剪尺寸。

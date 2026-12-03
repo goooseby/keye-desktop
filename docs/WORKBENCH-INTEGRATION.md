@@ -38,9 +38,9 @@ v0.5.1 补充实际原生窗口关闭验证：`pwsh -NoProfile -File scripts/dev
 
 - 桌面默认入口为 `workbench.html`；`/workbench/` 仍为同一界面的示例预览；旧界面保留在 `/index.html`。
 - `src/desktop.ts` 从原 `src/main.ts` 提取既有命令与更新服务，两个入口共用。课程管理扩展了 Rust 命令和事务；数据库表结构未改变，不需要迁移。
-- `node --test scripts/dev/workbench-business.test.mjs scripts/dev/page-images.test.mjs scripts/dev/review-completion.test.mjs scripts/dev/update-policy.test.mjs scripts/dev/bulletin-policy.test.mjs scripts/dev/release-compatibility.test.mjs` 检查适配层、共用图片缓存、公告策略、改名兼容和原有业务规则，46 项通过。
+- `npm test` 检查适配层、共用图片缓存、公告策略、改名兼容和原有业务规则，具体覆盖范围见 [DEVELOPMENT.md](DEVELOPMENT.md)。
 - `pwsh -NoProfile -File scripts/check.ps1` 构建前端并检查 Rust 编译。
-- 已运行开发版时，`pwsh -NoProfile -File scripts/dev/test-workbench-live.ps1` 建立独立 `.build/workbench-qa-*` 资料库、独立 WebView 配置和调试端口，验证真实写入、刷新读回、导出与四种尺寸。需要 Python 与 Pillow；测试不读取或修改安装用户资料。四个报告保留在 `.build/workbench-review/`：`live-report.json`、`polish-report.json`、`bulletins-report.json`、`course-report.json`。课程管理检查还实际关闭并重开隔离应用，验证待删除计划恢复。
+- 无需预先运行开发版，脚本会构建当前程序并准备预览服务；`pwsh -NoProfile -File scripts/dev/test-workbench-live.ps1` 建立独立 `.build/workbench-qa-*` 资料库、独立 WebView 配置和调试端口，验证真实写入、刷新读回、导出与四种尺寸。需要 Python 与 Pillow；测试不读取或修改安装用户资料。四个报告保留在 `.build/workbench-review/`：`live-report.json`、`polish-report.json`、`bulletins-report.json`、`course-report.json`。课程管理检查还实际关闭并重开隔离应用，验证待删除计划恢复。
 - 多标签示例的 78 项交互检查通过；真实界面五个页面在 1440、1100、900、620 宽度检查；真实输出 PDF 为排除后的 3 页，裁剪后页面尺寸为 480 × 360。
 - Rust 29 项单元测试通过，包括公告格式和已读持久化、删除期限、撤销、重启、原子回滚、并发页码更新及关联任务保护。学校账号登录、外网扫描下载、正式更新安装和原生文件选择窗口的人工操作未执行，不计为已验证；获取页自动检查使用隔离课表。
 

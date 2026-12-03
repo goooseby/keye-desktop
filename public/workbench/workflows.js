@@ -95,16 +95,17 @@ function renderAcquire() {
   const rows=scanRows(),eligible=rows.filter(row=>!scanUnavailable(row.id));
   ui.scanSelected=new Set([...ui.scanSelected].filter(id=>eligible.some(row=>row.id===id)));
   const groups=acquisitionGroups(),live=WorkbenchBusiness.enabled,state=live?WorkbenchBusiness.snapshot:null;
-  const message=state?.loginStatus||(ui.connected?'已连接 · 按上课日期扫描课表':'在学校网页完成登录，华工课栈会自动检测。');
+  const message=state?.loginStatus;
   const error=state?.scanError;
-  document.querySelector('#page').innerHTML=heading('获取课件','按课程选择，再展开查看具体课次。',button('导入本地文件','import','upload','button'))+`
+  const transcriptTool=live?button('语音识别','transcript-tool','file','button'):'';
+  document.querySelector('#page').innerHTML=heading('获取课件','',transcriptTool+button('导入本地文件','import','upload','button'))+`
     <div class="content acquire-content">
-      <div class="connection-bar">${icon('school')}<div><div class="connection-title"><h3>学校课堂平台</h3>${stateBadge(ui.connected?'已连接':'未连接',ui.connected?'success':'neutral',ui.connected?'check':'lock')}</div><p>${escapeHtml(message)}</p></div><span class="spacer"></span>
+      <div class="connection-bar">${icon('school')}<div><div class="connection-title"><h3>学校课堂平台</h3>${stateBadge(ui.connected?'已连接':'未连接',ui.connected?'success':'neutral',ui.connected?'check':'lock')}</div>${message?`<p role="status">${escapeHtml(message)}</p>`:''}</div><span class="spacer"></span>
         ${ui.connected?button('重新登录','reconnect','','button')+button('断开','connect'):button('连接平台','connect','export','primary')}</div>
-      ${state?.loginWindowOpen?`<div class="login-controls" role="status"><span>请在登录窗口完成操作</span><span class="spacer"></span>${button('平台首页','login-home')}${button('刷新网页','login-reload')}${button('立即检测','login-check')}</div>`:''}
+      ${state?.loginWindowOpen?`<div class="login-controls">${button('平台首页','login-home')}${button('刷新网页','login-reload')}${button('立即检测','login-check')}</div>`:''}
       <div class="date-controls acquire-dates"><label>从 <input id="scan-start" type="date" value="${ui.scanStart}" aria-label="开始日期"></label><label>至 <input id="scan-end" type="date" value="${ui.scanEnd}" aria-label="结束日期"></label>
-        ${button(ui.scanning?'正在扫描…':'扫描课表','scan','refresh','button',ui.connected&&!ui.scanning?'':'disabled')}<span class="spacer"></span><small>修改日期后自动扫描</small></div>
-      ${ui.scanning?`<div class="empty">${icon('refresh')}<h2>正在查找课次…</h2><p>可以切换页面，扫描会在后台继续。</p></div>`:error?`<div class="empty">${icon('alert')}<h2>扫描失败</h2><p>${escapeHtml(error)}</p>${button('重新扫描','scan','refresh','button')}</div>`:ui.scanned&&rows.length?`
+        ${button(ui.scanning?'正在扫描…':'扫描课表','scan','refresh','button',ui.connected&&!ui.scanning?'':'disabled')}</div>
+      ${ui.scanning?`<div class="empty">${icon('refresh')}<h2>正在查找课次…</h2></div>`:error?`<div class="empty">${icon('alert')}<h2>扫描失败</h2><p>${escapeHtml(error)}</p>${button('重新扫描','scan','refresh','button')}</div>`:ui.scanned&&rows.length?`
         <div class="scan-group-tools"><label><input id="scan-all" type="checkbox" aria-label="选择全部尚未获取课次" ${eligible.length&&ui.scanSelected.size===eligible.length?'checked':''} ${eligible.length?'':'disabled'}>选择全部可获取课次</label><span>${groups.length} 门课程 · ${rows.length} 节课</span></div>
         <div class="scan-course-list">${groups.map((group,index)=>{
           const expanded=ui.scanExpanded.has(group.id),pending=group.items.length-group.stored-group.eligible.length;
@@ -119,7 +120,7 @@ function renderAcquire() {
               return `<label class="scan-lesson ${blocked?'unavailable':''}"><input type="checkbox" data-scan="${escapeHtml(row.id)}" aria-label="选择 ${escapeHtml(group.name)} ${escapeHtml(row.date)} 课次 ${escapeHtml(row.sub_id||'')}" ${ui.scanSelected.has(row.id)?'checked':''} ${blocked?'disabled':''}><time>${escapeHtml(row.date)}</time><span class="lesson-number">课次 ${escapeHtml(row.sub_id||row.title.replace(/^课次\s*/,''))}</span><span class="spacer"></span>${stateBadge(stored?'已获取':blocked?'获取中':'可获取',stored?'success':blocked?'info':'neutral',stored?'check':blocked?'clock':'download')}</label>`;
             }).join('')}</div>`:''}</section>`;
         }).join('')}</div>`:
-        `<div class="empty">${icon(ui.scanned?'search':'download')}<h2>${ui.scanned?'这个日期范围内没有课次':ui.connected?'选择日期，开始扫描':'连接平台，查找课件'}</h2><p>${ui.scanned?'调整日期范围后重新扫描。':ui.connected?'扫描结果按课程归类，支持整门课程选择。':'本地资料库始终可用，也可以导入已有文件。'}</p>${button(ui.connected?'扫描课表':'连接平台',ui.connected?'scan':'connect',ui.connected?'search':'export','button')}</div>`}
+        ui.scanned?`<div class="empty">${icon('search')}<h2>该日期范围内没有课次</h2></div>`:''}
     </div>${ui.scanned&&rows.length&&!ui.scanning&&!error?`<div class="scan-selection-bar"><strong>已选择 ${ui.scanSelected.size} 节课</strong><span class="spacer"></span><label class="scan-direct"><input type="checkbox" id="scan-direct-export" ${ui.scanDirectExport?'checked':''}>获取后直接导出 PDF</label>${button('获取选中课件','download','download','primary',ui.scanSelected.size?'':'disabled')}</div>`:''}`;
   const all=document.querySelector('#scan-all');if(all)all.indeterminate=ui.scanSelected.size>0&&ui.scanSelected.size<eligible.length;
   document.querySelectorAll('[data-scan-group]').forEach(input=>{input.indeterminate=groups.find(group=>group.id===input.dataset.scanGroup)?.partial||false;});
@@ -189,7 +190,7 @@ function renderTasks() {
     {id:'warn1',title:'项目管理与沟通 · 第 05 次课',description:'获取完成 · 原始第 18 页不可用，其余 28 页已保存',status:'attention'}];
   const match=(task,id)=>id==='all'||(id==='running'?['queued','running','paused'].includes(task.status):id==='attention'?['attention','failed'].includes(task.status):id==='done'?['done','attention'].includes(task.status):task.status===id);
   const filtered=items.filter(task=>match(task,ui.tasksFilter));
-  document.querySelector('#page').innerHTML=heading('任务','获取、导入与导出记录。',button('获取课件','acquire','download','button'))+`
+  document.querySelector('#page').innerHTML=heading('任务','',button('获取课件','acquire','download','button'))+`
     <div class="toolbar"><div class="filter-tabs">${[['all','全部任务'],['running','进行中'],['done','已完成'],['attention','需关注'],['cancelled','已取消']].map(([id,label])=>`<button class="${ui.tasksFilter===id?'active':''}" data-task-filter="${id}">${label}<small class="task-count">${items.filter(task=>match(task,id)).length}</small></button>`).join('')}</div></div>
     <div class="content">${filtered.map(task=>{
       const symbol=task.status==='done'?'circleCheck':['attention','failed'].includes(task.status)?'alert':task.status==='paused'?'pause':task.status==='cancelled'?'close':task.status==='queued'?'clock':'download';
@@ -203,7 +204,7 @@ function renderTasks() {
         </div>
         ${taskButtons(task)}
       </div>`;
-    }).join('')||'<div class="empty"><h2>这里还没有任务</h2><p>切换筛选或获取新的课件。</p></div>'}</div>`;
+    }).join('')||'<div class="empty"><h2>暂无任务</h2></div>'}</div>`;
   document.querySelector('#page > .content').scrollTop=savedScroll;
   if(focus)[...document.querySelectorAll('.task-line button')].find(button=>button.dataset.taskId===focus.task&&button.dataset.action===focus.action)?.focus({preventScroll:true});
 }

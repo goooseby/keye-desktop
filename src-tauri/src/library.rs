@@ -150,6 +150,36 @@ impl Library {
         tx.commit().map_err(err)?;
         Ok(m)
     }
+    // Reading annotations have a separate per-page revision; they do not change PDF export state.
+    pub fn page_annotations(&self, mid: &str, input: &Value) -> Result<Value, String> {
+        let page=input["page"].as_u64().ok_or("标注页码无效。")?;
+        let items=input["items"].as_array().filter(|items|items.len()<=500).ok_or("每页最多保存 500 个标注。")?;
+        for item in items {
+            let kind=item["kind"].as_str().unwrap_or("");
+            if !["arrow","rect","ellipse","text"].contains(&kind) {return Err("标注类型无效。".into());}
+            for key in ["x","y","x2","y2"] {
+                if !item[key].as_f64().is_some_and(|v|v.is_finite()&&(0.0..=1.0).contains(&v)) {return Err("标注位置无效。".into());}
+            }
+            let color=item["color"].as_str().unwrap_or("");
+            if color.len()!=7||!color.starts_with('#')||!color[1..].bytes().all(|v|v.is_ascii_hexdigit()) {return Err("标注颜色无效。".into());}
+            if !item["width"].as_f64().is_some_and(|v|(1.0..=10.0).contains(&v))||!item["font"].as_f64().is_some_and(|v|(12.0..=72.0).contains(&v)) {return Err("标注样式无效。".into());}
+            if item["id"].as_str().is_none_or(|v|v.is_empty()||v.len()>80)||item["text"].as_str().is_none_or(|v|v.chars().count()>4000) {return Err("标注文字或编号无效。".into());}
+        }
+        let mut db=self.db()?;
+        let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(err)?;
+        let raw:String=tx.query_row("SELECT data FROM materials WHERE id=?1",[mid],|r|r.get(0)).map_err(|_|"课件已不存在。")?;
+        let mut material:Value=serde_json::from_str(&raw).map_err(err)?;
+        if material["deleted"]==true||page==0||page>material["pages"].as_u64().unwrap_or(0) {return Err("当前页面无法保存标注。".into());}
+        let key=page.to_string();
+        let revision=material["annotations"][&key]["revision"].as_u64().unwrap_or(0);
+        if input["revision"].as_u64()!=Some(revision) {return Err("这页标注已在其他窗口更新，请重新打开课件后再编辑。".into());}
+        if !material["annotations"].is_object(){material["annotations"]=json!({});}
+        let result=json!({"revision":revision+1,"items":items});
+        material["annotations"][&key]=result.clone();
+        tx.execute("UPDATE materials SET data=?1 WHERE id=?2",params![material.to_string(),mid]).map_err(err)?;
+        tx.commit().map_err(err)?;
+        Ok(result)
+    }
     pub fn save_course(&self, input: &Value) -> Result<Value, String> {
         let title = input["title"].as_str().unwrap_or("").trim();
         if title.is_empty() { return Err("请填写课程名称。".into()); }
@@ -341,6 +371,34 @@ pub fn is_image(path:&Path)->bool {matches!(path.extension().and_then(|x|x.to_st
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reading_annotations_survive_reopen_without_changing_export_state() {
+        let (root,lib,mid)=course_deletion_fixture();
+        let before=lib.get_material(&mid).unwrap();
+        let item=json!({"id":"arrow-1","kind":"arrow","x":0.1,"y":0.2,"x2":0.8,"y2":0.7,"color":"#d94d48","width":3,"font":24,"text":""});
+        let request=json!({"page":1,"revision":0,"items":[item]});
+        assert_eq!(lib.page_annotations(&mid,&request).unwrap()["revision"],1);
+        assert!(lib.page_annotations(&mid,&request).is_err());
+        let m=Library::open(root.clone()).unwrap().get_material(&mid).unwrap();
+        assert_eq!(m["annotations"]["1"]["items"][0],item);
+        for key in ["revision","reviewRevision","exportRevision","excluded","crops","exported"] {assert_eq!(m[key],before[key]);}
+        lib.page_annotations(&mid,&json!({"page":2,"revision":0,"items":[]})).unwrap();
+        assert_eq!(lib.get_material(&mid).unwrap()["annotations"]["1"],m["annotations"]["1"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn invalid_annotations_and_deleted_pages_are_rejected() {
+        let (root,lib,mid)=course_deletion_fixture();
+        let valid=json!({"id":"text-1","kind":"text","x":0.1,"y":0.2,"x2":0.1,"y2":0.2,"color":"#3366ff","width":3,"font":24,"text":"课堂批注"});
+        for (key,value) in [("kind",json!("script")),("x",json!(-0.1)),("y2",json!(1.1)),("color",json!("red")),("font",json!(1000)),("text",json!("文".repeat(4001)))] {
+            let mut item=valid.clone();item[key]=value;
+            assert!(lib.page_annotations(&mid,&json!({"page":1,"revision":0,"items":[item]})).is_err());
+        }
+        assert!(lib.page_annotations(&mid,&json!({"page":5,"revision":0,"items":[]})).is_err());
+        lib.update_material(&mid,&json!({"deleted":true})).unwrap();
+        assert!(lib.page_annotations(&mid,&json!({"page":1,"revision":0,"items":[valid]})).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
     fn course_deletion_fixture() -> (PathBuf, Library, String) {
         let root=PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.build/test-data").join(id());
         let lib=Library::open(root.clone()).unwrap();

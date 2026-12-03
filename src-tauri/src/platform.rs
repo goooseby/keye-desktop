@@ -89,6 +89,39 @@ pub fn image_urls(client:&Client,course:&Value)->Result<Vec<String>,String>{
     Ok(urls)
 }
 
+pub struct Transcript {
+    pub lines: Vec<String>,
+}
+
+pub fn transcript(client: &Client, sub_id: &str) -> Result<Transcript, String> {
+    let result = get_json(
+        client,
+        "https://video.jw.scut.edu.cn/courseapi/v3/web-socket/search-trans-result",
+        &[("sub_id", sub_id), ("format", "json")],
+    )?;
+    parse_transcript(&result)
+}
+
+fn parse_transcript(result: &Value) -> Result<Transcript, String> {
+    if result["code"].as_i64() != Some(0) {
+        return Err("平台未能返回语音识别结果，请检查登录状态后重试。".into());
+    }
+    let records = result["list"].as_array().ok_or("平台返回的语音识别列表格式有误。")?;
+    let Some(record) = records.first() else { return Err("这节课暂无语音识别文字。".into()); };
+    let field = if record["trans_type"] == "ai" { "zhtext" } else { "Text" };
+    let segments = match &record["all_content"] {
+        Value::Null => &[][..],
+        Value::Array(segments) => segments.as_slice(),
+        _ => return Err("平台返回的语音识别片段格式有误。".into()),
+    };
+    let lines: Vec<_> = segments.iter().filter_map(|segment| segment[field].as_str())
+        .map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+    if lines.is_empty() {
+        return Err("这节课暂无语音识别文字。".into());
+    }
+    Ok(Transcript { lines })
+}
+
 // Only structured diagnostics: never serialize Auth, response bodies or complete URLs.
 static DOWNLOAD_LOG_LOCK:Mutex<()>=Mutex::new(());
 struct DownloadLog { path:PathBuf, task:String }
@@ -179,6 +212,35 @@ pub fn download_images(client:&Client,urls:&[String],directory:&PathBuf,log_path
 mod tests {
     use super::*;
     use std::{io::Read,net::{TcpListener,TcpStream},thread};
+
+    #[test]
+    fn transcript_extracts_original_text_in_source_order() {
+        let result = json!({"code":0,"list":[{"trans_type":"ainew","all_content":[
+            {"Text":" 第一段。 ","TransText":"Translation","BeginSec":1},
+            {"Text":" "},
+            {"Text":"第二段。","BeginSec":3}
+        ]}]});
+        assert_eq!(parse_transcript(&result).unwrap().lines, ["第一段。", "第二段。"]);
+    }
+
+    #[test]
+    fn transcript_supports_older_recognition_records() {
+        let result = json!({"code":0,"list":[{"trans_type":"ai","all_content":[
+            {"zhtext":"原文","entext":"Translation","time":"2026-01-01 12:00:00"}
+        ]}]});
+        assert_eq!(parse_transcript(&result).unwrap().lines, ["原文"]);
+    }
+
+    #[test]
+    fn transcript_distinguishes_empty_results_from_platform_and_schema_errors() {
+        for list in [json!([]), json!([{"all_content":null}]), json!([{"all_content":[{"Text":""}]}])] {
+            assert_eq!(parse_transcript(&json!({"code":0,"list":list})).err().unwrap(), "这节课暂无语音识别文字。");
+        }
+        for result in [json!({"code":401}), json!({"code":0,"list":{}}), json!({"code":0,"list":[{"all_content":"invalid"}]})] {
+            assert!(parse_transcript(&result).err().unwrap().starts_with("平台"));
+        }
+    }
+
     fn read_request(stream:&mut TcpStream)->Option<String>{
         // Accepted sockets may inherit nonblocking mode on Windows.
         stream.set_nonblocking(false).ok()?;stream.set_read_timeout(Some(StdDuration::from_secs(2))).ok()?;
