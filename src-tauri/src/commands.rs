@@ -38,7 +38,7 @@ const LOGIN_TOOLBAR_SCRIPT: &str = r#"
 pub struct TaskControl { paused: AtomicBool, cancelled: AtomicBool, started: AtomicBool }
 impl TaskControl {fn new()->Self{Self{paused:AtomicBool::new(false),cancelled:AtomicBool::new(false),started:AtomicBool::new(false)}}}
 #[derive(Default)]
-pub struct Runtime { pub auth: Option<crate::platform::Auth>, pub courses: Vec<Value>, pub scanned: bool, pub scanning: bool, pub scan_error: String, pub login_status: String, pub login_window: Option<String>, pub controls: HashMap<String,Arc<TaskControl>> }
+pub struct Runtime { pub auth: Option<crate::platform::Auth>, pub courses: Vec<Value>, pub scanned: bool, pub scanning: bool, pub scan_error: String, pub login_status: String, pub login_window: Option<String>, pub transcript_window: Option<String>, pub controls: HashMap<String,Arc<TaskControl>> }
 pub struct AppState { pub library: Arc<RwLock<Arc<Library>>>, pub base: PathBuf, pub runtime: Arc<Mutex<Runtime>>, pub import_busy: Arc<AtomicBool>, pub download_gate: Arc<(Mutex<usize>,Condvar)>, pub download_enqueue: Mutex<()>, pub export_lock: Mutex<()> }
 fn text<'a>(v: &'a Value, key: &str) -> &'a str { v[key].as_str().unwrap_or("") }
 fn required<'a>(v: &'a Value,key:&str)->Result<&'a str,String>{v[key].as_str().filter(|s|!s.is_empty()).ok_or_else(||format!("缺少 {key}。"))}
@@ -75,11 +75,11 @@ fn dispatch(app:&AppHandle, lib:&Library, command:&str, data:&Value)->Result<Val
         "updatePreferences" => {let state=app.state::<AppState>();Ok(json!(crate::updates::save(&state.base,data)?))}
         "login" => login(app,lib),
         "loginControl" => login_control(app,data),
-        "logout" => {let state=app.state::<AppState>();let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;runtime.auth=None;runtime.courses.clear();runtime.scanned=false;runtime.login_status.clear();drop(runtime);sync(app,lib)?;Ok(json!(true))}
+        "logout" => {let state=app.state::<AppState>();let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;runtime.auth=None;runtime.courses.clear();runtime.scanned=false;runtime.login_status.clear();drop(runtime);close_transcript_session(app);sync(app,lib)?;Ok(json!(true))}
         "scan" => scan(app,lib,data),
         "download" => download(app,lib,data),
         "fetchTranscript" => fetch_transcript(app, lib, data),
-        "saveTranscript" => save_transcript(data),
+        "exportTranscripts" => crate::transcript::export(data),
         "saveCourse" => {let mut input=data.clone();input["requireExisting"]=json!(data["id"].as_str().is_some_and(|id|!id.is_empty()));let c=lib.save_course(&input)?;sync(app,lib)?;Ok(c)}
         "scheduleCourseDeletion" => {
             let state=app.state::<AppState>();
@@ -196,7 +196,7 @@ fn login(app:&AppHandle,lib:&Library)->Result<Value,String>{
             let menu_app=app_handle.clone();let menu_label=window_label.clone();
             let nav_app=app_handle.clone();let nav_label=window_label.clone();
             tauri::WebviewWindowBuilder::new(&app_handle,&window_label,tauri::WebviewUrl::External(url))
-                .title("登录华工视频平台 · 登录成功后自动关闭")
+                .title("登录华工视频平台")
                 .inner_size(1100.0,760.0).incognito(true).data_directory(profile)
                 .initialization_script(LOGIN_TOOLBAR_SCRIPT)
                 .on_page_load(|window,payload|{
@@ -359,14 +359,18 @@ fn check_login_cookies(app:&AppHandle,label:&str,manual:bool)->Result<bool,Strin
     let cookies=window.cookies_for_url(url).map_err(|e|format!("无法读取网页登录状态：{e}"))?;
     let state=app.state::<AppState>();
     if let Some(auth)=crate::platform::parse_cookies(&cookies){
-        let newly_connected={let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;
+        let (newly_connected, previous)={let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;
             if runtime.login_window.as_deref()!=Some(label){return Ok(false);}
             let fresh=runtime.auth.as_ref().is_none_or(|old|old.user!=auth.user||old.tenant!=auth.tenant||old.jwt!=auth.jwt);
             runtime.auth=Some(auth);runtime.login_window=None;runtime.login_status.clear();
-            if fresh{runtime.scanned=false;runtime.courses.clear();}fresh};
+            if fresh{runtime.scanned=false;runtime.courses.clear();}
+            (fresh, runtime.transcript_window.replace(label.to_owned()))};
         if let Ok(library)=state.library.read(){let _=sync(app,&library);}
         if newly_connected{let _=app.emit("notice","已连接学校平台，正在自动扫描课表。");}
-        let _=window.close();
+        let _=window.hide();
+        if let Some(old) = previous.filter(|old| old != label) {
+            if let Some(old_window) = app.get_webview_window(&old) { let _ = old_window.close(); }
+        }
         return Ok(true);
     }
     if manual {
@@ -376,41 +380,28 @@ fn check_login_cookies(app:&AppHandle,label:&str,manual:bool)->Result<bool,Strin
     }
     Ok(false)
 }
+pub fn close_transcript_session(app: &AppHandle) {
+    let label = app.state::<AppState>().runtime.lock().ok()
+        .and_then(|mut runtime| runtime.transcript_window.take());
+    if let Some(window) = label.and_then(|label| app.get_webview_window(&label)) {
+        let _ = window.close();
+    }
+}
+
 fn fetch_transcript(app: &AppHandle, lib: &Library, data: &Value) -> Result<Value, String> {
     let id = required(data, "id")?;
     let state = app.state::<AppState>();
-    let (auth, lesson) = {
+    let (label, sub_id) = {
         let runtime = state.runtime.lock().map_err(|_| "运行状态无法读取。")?;
-        let auth = runtime.auth.clone().ok_or("请先连接学校平台。")?;
+        let label = runtime.transcript_window.clone().ok_or("请先连接学校平台。")?;
         let lesson = runtime.courses.iter().find(|row| row["id"] == id)
-            .cloned().ok_or("课次不在当前扫描结果中，请重新扫描。")?;
-        (auth, lesson)
+            .ok_or("课次不在当前扫描结果中，请重新扫描。")?;
+        (label, required(lesson, "sub_id")?.to_owned())
     };
-    let sub_id = required(&lesson, "sub_id")?;
-    let settings = lib.setting("settings", json!({}))?;
-    let client = crate::platform::client(&auth, settings["timeout"].as_u64().unwrap_or(30))?;
-    let transcript = crate::platform::transcript(&client, sub_id)?;
-    let title: String = safe_name(text(&lesson, "title")).chars().take(72).collect();
-    let name = format!("{title} {} 课次 {sub_id} 语音识别", text(&lesson, "day"));
-    Ok(json!({"text":transcript.lines.join("\n"),"segments":transcript.lines.len(),"name":name}))
-}
-
-fn save_transcript(data: &Value) -> Result<Value, String> {
-    let transcript = required(data, "text")?;
-    let filename = format!("{}.txt", safe_name(required(data, "name")?));
-    let Some(path) = rfd::FileDialog::new()
-        .set_title("导出语音识别文字")
-        .add_filter("文本文档", &["txt"])
-        .set_file_name(filename)
-        .save_file()
-    else { return Ok(json!(false)); };
-    let staged = path.with_file_name(format!(".keye-{}.tmp", uuid::Uuid::new_v4().simple()));
-    let save = fs::write(&staged, format!("{transcript}\n")).and_then(|_| fs::rename(&staged, &path));
-    if let Err(error) = save {
-        let _ = fs::remove_file(&staged);
-        return Err(format!("无法保存语音识别文字：{error}"));
-    }
-    Ok(json!(true))
+    let window = app.get_webview_window(&label).ok_or("请重新连接学校平台。")?;
+    let timeout = lib.setting("settings", json!({}))?["timeout"].as_u64().unwrap_or(30);
+    let transcript = crate::transcript::fetch(&window, &sub_id, timeout)?;
+    Ok(json!(transcript))
 }
 
 fn run_download(app:AppHandle,lib:Arc<Library>,auth:crate::platform::Auth,mut task:Value,control:Arc<TaskControl>,gate:Arc<(Mutex<usize>,Condvar)>,parallel:usize,timeout:u64){

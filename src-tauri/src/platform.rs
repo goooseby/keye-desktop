@@ -93,16 +93,7 @@ pub struct Transcript {
     pub lines: Vec<String>,
 }
 
-pub fn transcript(client: &Client, sub_id: &str) -> Result<Transcript, String> {
-    let result = get_json(
-        client,
-        "https://video.jw.scut.edu.cn/courseapi/v3/web-socket/search-trans-result",
-        &[("sub_id", sub_id), ("format", "json")],
-    )?;
-    parse_transcript(&result)
-}
-
-fn parse_transcript(result: &Value) -> Result<Transcript, String> {
+pub(crate) fn parse_transcript(result: &Value) -> Result<Transcript, String> {
     if result["code"].as_i64() != Some(0) {
         return Err("平台未能返回语音识别结果，请检查登录状态后重试。".into());
     }

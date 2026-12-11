@@ -392,10 +392,11 @@ dialog[open]::backdrop { opacity: 1; }
 .dialog-summary small { display: block; margin-top: 4px; color: #52637a; }
 .transcript-tool select { text-overflow: ellipsis; }
 .dialog-body .transcript-tool label { margin-bottom: 0; }
+.dialog-body .transcript-tool label + label { margin-top: 14px; }
 .dialog-body .transcript-status { margin: 0; }
-.dialog-body .transcript-status:not(:empty) { margin-top: 12px; }
-.transcript-preview { display: block; width: 100%; height: min(260px, 35vh); resize: none; margin-top: 10px; padding: 10px 12px; background: #f8fafd; border: 1px solid #ccd6e4; border-radius: 6px; color: #293a53; font: inherit; font-size: 13px; line-height: 1.65; }
-.transcript-preview[hidden] { display: none; }
+.dialog-body .transcript-status:not(:empty) { margin-top: 12px; overflow-wrap: anywhere; }
+.transcript-errors { margin-top: 10px; font-size: 13px; }
+.transcript-errors ul { margin: 8px 0 0; padding-inline-start: 18px; overflow-wrap: anywhere; }
 .command-search { display: flex; align-items: center; gap: 10px; padding: 14px 17px; border-bottom: 1px solid var(--line); }
 .command-search input { border: 0; outline: 0; flex: 1; }
 .command-results { padding: 7px; max-height: 320px; overflow: auto; }

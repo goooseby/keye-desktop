@@ -2,6 +2,18 @@
   "schemaVersion": 1,
   "announcements": [
     {
+      "id": "desktop-release-0-6-0",
+      "revision": 1,
+      "kind": "update",
+      "version": "0.6.0",
+      "title": "华工课栈 v0.6.0 · 课堂转写导出",
+      "body": "## 华工课栈 v0.6.0\n\n- 新增课堂转写批量获取。登录并扫描课表后，在「获取课件 → 语音识别」选择课程。\n- 支持将转写导出为 Markdown，可全部合成一份、每门课一份或每节课一份。获取失败的课次可单独重试。\n- 大图阅读模式支持课件标注，整理结果保存在本地。\n- 精简工作台重复说明，保留操作状态和错误提示。",
+      "publishedAt": "2026-12-11T16:51:44+08:00",
+      "expiresAt": null,
+      "minVersion": "0.5.1",
+      "maxVersion": null
+    },
+    {
       "id": "desktop-release-0-5-1",
       "revision": 2,
       "kind": "update",

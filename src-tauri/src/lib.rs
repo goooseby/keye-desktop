@@ -2,6 +2,7 @@ mod commands;
 mod library;
 mod pdf;
 mod platform;
+mod transcript;
 mod updates;
 mod announcements;
 
@@ -47,6 +48,11 @@ pub fn run() {
             });
         })
         .invoke_handler(tauri::generate_handler![commands::request])
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                commands::close_transcript_session(window.app_handle());
+            }
+        })
         .run(tauri::generate_context!())
         .expect("无法启动华工课栈");
 }
