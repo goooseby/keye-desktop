@@ -96,7 +96,11 @@ function openTranscriptTool(call, rows, connected) {
     updateControls();
     try {
       const result = await call('exportTranscripts', { mode: mode.value, lessons: ready() });
-      if (result && current()) status.textContent = `已导出 ${result.files} 份 · ${result.path}`;
+      if (result && current()) {
+        const written = result.files ? `已导出 ${result.files} 份` : '无需写入新文件';
+        const skipped = result.skipped ? ` · 跳过 ${result.skipped} 份相同文件` : '';
+        status.textContent = `${written}${skipped} · ${result.path}`;
+      }
     } catch (error) {
       if (current()) status.textContent = error?.message || String(error);
     } finally {

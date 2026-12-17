@@ -1,6 +1,8 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{collections::{BTreeMap, HashSet}, fs, path::{Path, PathBuf}, sync::mpsc, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, HashSet}, fs, io::{self, Write}, path::{Path, PathBuf}, sync::{mpsc, Mutex}, time::{Duration, Instant}};
+
+static EXPORT_LOCK: Mutex<()> = Mutex::new(());
 
 const NO_SPEECH: &str = "这节课暂无语音识别文字。";
 
@@ -146,8 +148,9 @@ pub fn export(data: &Value) -> Result<Value, String> {
     let Some(root) = rfd::FileDialog::new().set_title("选择转写导出目录").pick_folder() else {
         return Ok(json!(false));
     };
-    let path = write_documents(&root, &files).map_err(|e| format!("无法保存转写：{e}"))?;
-    Ok(json!({"path": path, "files":files.len()}))
+    let _guard = EXPORT_LOCK.lock().map_err(|_| "导出暂不可用，请重试。")?;
+    let (path, written) = write_documents(&root, &files).map_err(|e| format!("无法保存转写：{e}"))?;
+    Ok(json!({"path": path, "files": written, "skipped": files.len() - written}))
 }
 
 #[cfg(test)]
@@ -179,8 +182,9 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let first = write_documents(&root, &split).unwrap();
         let second = write_documents(&root, &split).unwrap();
-        assert_ne!(first, second);
-        assert_eq!(fs::read_to_string(first.join(&split[0].0)).unwrap(), split[0].1);
+        assert_eq!(first.0, second.0);
+        assert_eq!((first.1, second.1), (3, 0));
+        assert_eq!(fs::read_to_string(first.0.join(&split[0].0)).unwrap(), split[0].1);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -189,26 +193,100 @@ mod tests {
         assert_eq!(decode(&json!({"code":10002,"msg":"未查询到语音数据"})).unwrap(), None);
         assert!(decode(&json!({"code":10002,"msg":"其他错误"})).is_err());
     }
+
+    #[test]
+    fn reuses_existing_course_folder_and_preserves_edited_files() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.build/test-data")
+            .join(uuid::Uuid::new_v4().simple().to_string()).join("课堂转写");
+        let course = root.join("机器学习");
+        fs::create_dir_all(&course).unwrap();
+        let name = "2026-12-10 - 课次 12.md";
+        let original = course.join(name);
+        let copy = course.join("2026-12-10 - 课次 12 (2).md");
+        let body = "原文\n";
+        let files = [(PathBuf::from("机器学习 - 课堂转写").join(name), body.to_owned())];
+        fs::write(&original, "\u{feff}原文\r\n").unwrap();
+        assert_eq!(write_documents(&root, &files).unwrap(), (root.clone(), 0));
+        fs::write(&original, "用户修改").unwrap();
+        assert_eq!(write_documents(root.parent().unwrap(), &files).unwrap(), (root.clone(), 1));
+        assert_eq!(fs::read_to_string(&original).unwrap(), "用户修改");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), body);
+        fs::rename(copy, course.join("2026-12-10 - 课次 12 (4).md")).unwrap();
+        assert_eq!(write_documents(&root, &files).unwrap(), (root.clone(), 0));
+        assert!(!root.join("课堂转写").exists());
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
 }
 
-fn write_documents(root: &Path, files: &[(PathBuf, String)]) -> std::io::Result<PathBuf> {
-    let staged = root.join(format!(".keye-{}", uuid::Uuid::new_v4().simple()));
-    fs::create_dir(&staged)?;
-    let result = (|| {
-        for (relative, body) in files {
-            let path = staged.join(relative);
-            fs::create_dir_all(path.parent().unwrap())?;
-            fs::write(path, body)?;
+fn same_document(path: &Path, body: &str) -> io::Result<bool> {
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let bytes = fs::read(path)?;
+    Ok(bytes == body.as_bytes() || std::str::from_utf8(&bytes).is_ok_and(|text| {
+        text.trim_start_matches('\u{feff}').replace("\r\n", "\n") == body
+    }))
+}
+
+fn write_document(path: &Path, body: &str) -> io::Result<bool> {
+    let parent = path.parent().unwrap();
+    let stem = path.file_stem().unwrap().to_string_lossy();
+    if same_document(path, body)? {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let numbered = name.to_str().and_then(|name| {
+            let (base, suffix) = name.rsplit_once(" (")?;
+            let same_stem = base == stem || cfg!(windows) && base.eq_ignore_ascii_case(&stem);
+            if !same_stem { return None; }
+            suffix.strip_suffix(").md")?.parse::<usize>().ok()
+        });
+        if numbered.is_some_and(|number| number >= 2) && same_document(&entry.path(), body)? {
+            return Ok(false);
         }
-        let mut target = root.join("课堂转写");
-        let mut index = 2;
-        while target.exists() {
-            target = root.join(format!("课堂转写 ({index})"));
-            index += 1;
+    }
+    for index in 1.. {
+        let target = if index == 1 { path.to_path_buf() } else {
+            parent.join(format!("{stem} ({index}).md"))
+        };
+        match fs::OpenOptions::new().write(true).create_new(true).open(&target) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(body.as_bytes()).and_then(|_| file.sync_all()) {
+                    drop(file);
+                    let _ = fs::remove_file(&target);
+                    return Err(error);
+                }
+                return Ok(true);
+            }
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if same_document(&target, body)? { return Ok(false); }
+            }
+            Err(error) => return Err(error),
         }
-        fs::rename(&staged, &target)?;
-        Ok(target)
-    })();
-    if result.is_err() { let _ = fs::remove_dir_all(&staged); }
-    result
+    }
+    unreachable!()
+}
+
+fn write_documents(root: &Path, files: &[(PathBuf, String)]) -> io::Result<(PathBuf, usize)> {
+    let target = if root.file_name().is_some_and(|name| name == "课堂转写") {
+        root.to_path_buf()
+    } else {
+        root.join("课堂转写")
+    };
+    fs::create_dir_all(&target)?;
+    let mut written = 0;
+    for (relative, body) in files {
+        let parent = relative.parent().unwrap();
+        let course = parent.to_str().and_then(|name| name.strip_suffix(" - 课堂转写"));
+        let directory = match course {
+            Some(course) if !target.join(parent).exists() && target.join(course).is_dir() => target.join(course),
+            _ => target.join(parent),
+        };
+        let path = directory.join(relative.file_name().unwrap());
+        fs::create_dir_all(path.parent().unwrap())?;
+        written += usize::from(write_document(&path, body)?);
+    }
+    Ok((target, written))
 }

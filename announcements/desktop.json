@@ -2,6 +2,18 @@
   "schemaVersion": 1,
   "announcements": [
     {
+      "id": "desktop-release-0-6-1",
+      "revision": 1,
+      "kind": "update",
+      "version": "0.6.1",
+      "title": "华工课栈 v0.6.1",
+      "body": "修复了语音识别相关问题。",
+      "publishedAt": "2026-12-17T23:17:42+08:00",
+      "expiresAt": null,
+      "minVersion": "0.5.1",
+      "maxVersion": null
+    },
+    {
       "id": "desktop-release-0-6-0",
       "revision": 1,
       "kind": "update",
