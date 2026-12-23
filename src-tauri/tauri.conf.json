@@ -1,7 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "华工课栈",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "identifier": "io.github.goooseby.keye.desktop",
   "build": {
     "frontendDist": "../dist",
@@ -50,6 +50,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZFMDdFM0E2QTY3NUU3MzUKUldRMTUzV21wdU1IL3AzSkl0WGsxOW5ubnp2SmR0SFhlK3B3TGoxaTRpdDNKTW91akZYd3RRdzEK",
       "endpoints": [
+        "https://keye.kovra.top/downloads/windows/latest.json",
         "https://github.com/goooseby/keye-desktop/releases/latest/download/latest.json"
       ],
       "windows": {

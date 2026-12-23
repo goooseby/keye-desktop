@@ -316,7 +316,7 @@ function showDialog(title, body, actions='') {
   dialog.setAttribute('aria-labelledby','dialog-title');
   dialog.innerHTML=`<div class="dialog-heading"><h2 id="dialog-title">${title}</h2>${iconButton('close','关闭','close-dialog')}</div><div class="dialog-body">${body}</div>${actions?`<div class="dialog-actions">${actions}</div>`:''}`;
   if(!dialog.open)dialog.showModal();
-  requestAnimationFrame(()=>dialog.querySelector('input:not([readonly]), select')?.focus());
+  requestAnimationFrame(()=>(dialog.querySelector('[autofocus]') || dialog.querySelector('input:not([readonly]), select'))?.focus());
 }
 function showCommand() {
   hideAppMenu(false);

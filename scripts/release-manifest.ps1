@@ -28,4 +28,8 @@ $manifest = @{
 } | ConvertTo-Json -Depth 6
 $target = Join-Path $bundleDir 'latest.json'
 [System.IO.File]::WriteAllText($target, $manifest, [System.Text.UTF8Encoding]::new($false))
-Write-Host "Release files: $($installer.FullName), $signaturePath, $target"
+$website = $manifest | ConvertFrom-Json
+$website.platforms.'windows-x86_64'.url = "https://keye.kovra.top/downloads/windows/v$version/$assetName"
+$websiteTarget = Join-Path $bundleDir 'website-latest.json'
+[System.IO.File]::WriteAllText($websiteTarget, ($website | ConvertTo-Json -Depth 6), [System.Text.UTF8Encoding]::new($false))
+Write-Host "Release files: $($installer.FullName), $signaturePath, $target, $websiteTarget"

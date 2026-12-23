@@ -390,13 +390,60 @@ dialog[open]::backdrop { opacity: 1; }
 .dialog-summary { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; padding: 12px; background: #f1f5fa; border: 1px solid #cbd7e7; border-radius: 7px; color: #344d6c; }
 .dialog-summary strong { color: #25364d; font-size: 14px; font-weight: 600; }
 .dialog-summary small { display: block; margin-top: 4px; color: #52637a; }
-.transcript-tool select { text-overflow: ellipsis; }
-.dialog-body .transcript-tool label { margin-bottom: 0; }
-.dialog-body .transcript-tool label + label { margin-top: 14px; }
-.dialog-body .transcript-status { margin: 0; }
-.dialog-body .transcript-status:not(:empty) { margin-top: 12px; overflow-wrap: anywhere; }
-.transcript-errors { margin-top: 10px; font-size: 13px; }
-.transcript-errors ul { margin: 8px 0 0; padding-inline-start: 18px; overflow-wrap: anywhere; }
+#dialog:has(.transcript-tool) { --transcript-top: max(10px, (100dvh - 460px) / 2); width: 488px; inset-block: var(--transcript-top) auto; margin-block: 0; max-height: calc(100dvh - var(--transcript-top) - 12px); border-radius: 15px; }
+#dialog[open]:has(.transcript-tool) { display: flex; flex-direction: column; }
+#dialog:has(.transcript-tool) .dialog-heading { padding: 15px 21px; background: white; border-color: #e4eaf2; }
+#dialog:has(.transcript-tool) h2 { font-size: 18px; color: #20314b; }
+#dialog:has(.transcript-tool) .dialog-body { padding: 18px 21px; max-height: none; }
+#dialog:has(.transcript-tool) .dialog-actions { padding: 12px 21px; border-color: #e4eaf2; flex-wrap: wrap; }
+.transcript-tool { display: grid; gap: 16px; }
+.transcript-tool h3, .transcript-modes legend { margin: 0 0 8px; color: #263b59; font-size: 13px; font-weight: 700; }
+.transcript-dates { padding: 11px 12px 12px; border: 1px solid #dce7f6; border-radius: 10px; background: #f3f7fd; }
+.transcript-date-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; min-height: 24px; }
+.transcript-dates h3 { display: flex; align-items: center; gap: 7px; margin: 0; }
+.transcript-dates h3 .icon { width: 16px; height: 16px; color: #426ea9; }
+.transcript-reset-dates { min-height: 24px; padding: 0 5px; font-size: 12px; color: #345e99; }
+.transcript-date-fields { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; color: #586b83; }
+.transcript-date-fields input { width: 100%; min-height: 36px; padding: 5px 8px; border-color: #bacbe1; color: #283d58; font-variant-numeric: tabular-nums; }
+.transcript-courses { border: 1px solid #bfcde0; border-radius: 8px; }
+.transcript-courses summary { display: flex; align-items: center; gap: 9px; min-height: 38px; padding: 7px 10px; cursor: pointer; list-style: none; border-radius: 7px; }
+.transcript-courses summary::-webkit-details-marker { display: none; }
+.transcript-courses summary:hover { background: #f3f7fd; }
+.transcript-courses summary:focus-visible, .transcript-errors summary:focus-visible { outline: 2px solid #4873bf; outline-offset: 2px; }
+.transcript-courses summary .icon { color: #466da3; }
+.transcript-courses[open] summary > .icon:last-child { transform: rotate(180deg); }
+#transcript-selection { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+.transcript-count { flex: none; padding: 2px 7px; border-radius: 5px; background: #edf3fb; color: #395b86; font-size: 12px; white-space: nowrap; }
+.transcript-course-list { max-height: 162px; overflow: auto; border-top: 1px solid #e2eaf4; padding: 4px; }
+.transcript-course-list button { width: 100%; padding: 7px 8px; text-align: left; white-space: normal; }
+.transcript-course-list button > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.transcript-course-list button > .icon { visibility: hidden; }
+.transcript-course-list button[aria-pressed="true"] { background: #edf4ff; color: #254e88; }
+.transcript-course-list button[aria-pressed="true"] > .icon { visibility: visible; }
+.transcript-modes { min-width: 0; padding: 0; margin: 0; border: 0; }
+.transcript-mode-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 3px; gap: 3px; border: 1px solid #e0e8f2; border-radius: 9px; background: #f2f5fa; }
+.dialog-body .transcript-mode-options label { position: relative; margin: 0; cursor: pointer; text-align: center; }
+.dialog-body .transcript-mode-options input { position: absolute; inset: 0; margin: 0; height: 100%; opacity: 0; cursor: inherit; }
+.transcript-mode-options span { display: grid; place-items: center; min-height: 31px; padding: 4px; border: 1px solid transparent; border-radius: 6px; color: #4e6079; }
+.transcript-mode-options input:checked + span { background: white; border-color: #c2d1e5; color: #244e87; box-shadow: 0 1px 2px #1e416413; }
+.transcript-mode-options input:focus-visible + span { outline: 2px solid #4873bf; outline-offset: 1px; }
+.transcript-mode-options input:disabled + span { opacity: .65; cursor: default; }
+.transcript-feedback:not(:has(.transcript-status:not(:empty), :not([hidden]):is(progress, .transcript-errors))) { display: none; }
+.dialog-body .transcript-status { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.transcript-status[data-tone="success"] { color: #286147; }
+.transcript-status[data-tone="warning"] { color: #814315; }
+.dialog-body .transcript-output { margin: 3px 0 0; color: #586b83; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
+.transcript-tool progress { display: block; width: 100%; height: 6px; margin-top: 8px; border: 0; border-radius: 6px; accent-color: var(--accent); overflow: hidden; }
+.transcript-tool progress::-webkit-progress-bar { background: #e2ebf7; }
+.transcript-tool progress::-webkit-progress-value { border-radius: 6px; background: var(--accent); }
+.transcript-errors { margin-top: 7px; font-size: 13px; }
+.transcript-errors summary { cursor: pointer; }
+.transcript-errors ul { margin: 6px 0 0; padding-inline-start: 20px; overflow-wrap: anywhere; }
+@media (max-width: 460px) {
+  #dialog:has(.transcript-tool) { max-width: calc(100vw - 20px); }
+  #dialog:has(.transcript-tool) :is(.dialog-heading, .dialog-body, .dialog-actions) { padding-inline: 14px; }
+  .transcript-course-list { max-height: min(130px, 23vh); }
+}
 .command-search { display: flex; align-items: center; gap: 10px; padding: 14px 17px; border-bottom: 1px solid var(--line); }
 .command-search input { border: 0; outline: 0; flex: 1; }
 .command-results { padding: 7px; max-height: 320px; overflow: auto; }

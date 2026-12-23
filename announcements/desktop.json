@@ -2,6 +2,18 @@
   "schemaVersion": 1,
   "announcements": [
     {
+      "id": "desktop-release-0-6-2",
+      "revision": 1,
+      "kind": "update",
+      "version": "0.6.2",
+      "title": "华工课栈 v0.6.2 · 期末加油！",
+      "body": "这次修好了几个影响使用的小问题。比如，跨周查课表时，即使碰上整周没课，也能继续查到后面的课了。\n\n特别感谢 CYH 的反馈，帮我们找到了问题。\n\n期末辛苦啦！愿大家复习过的知识点都能在考场上派上用场，考完最后一门，安心放个好假。",
+      "publishedAt": "2026-12-23T16:14:42+08:00",
+      "expiresAt": null,
+      "minVersion": "0.5.1",
+      "maxVersion": null
+    },
+    {
       "id": "desktop-release-0-6-1",
       "revision": 1,
       "kind": "update",

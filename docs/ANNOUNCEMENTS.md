@@ -24,7 +24,7 @@ pwsh -NoProfile -File scripts/publish-announcements.ps1
 | `minVersion` / `maxVersion` | 可选，客户端版本范围，包含端点 |
 | `version` | `kind=update` 时必填，公告对应的应用版本 |
 
-发布更新公告时先发布签名 GitHub Release，再添加对应 `kind=update` 条目。公告与 GitHub 更新结果按版本合并，使用服务器正文优先；服务器公告不能指定或替换安装包地址、签名或执行命令。GitHub 检查失败时仍可阅读更新公告，重新检查成功后才能在窗口中下载。旧安装版仍从原 GitHub `latest.json` 检查升级，新版统一窗口不会改变签名协议。
+发布更新公告时先发布签名 GitHub Release，再添加对应 `kind=update` 条目。公告与签名更新检查结果按版本合并，使用服务器正文优先；服务器公告不能指定或替换安装包地址、签名或执行命令。更新检查失败时仍可阅读更新公告，重新检查成功后才能在窗口中下载。旧安装版仍从原 GitHub `latest.json` 检查升级，新版统一窗口不会改变签名协议。
 
 ## 客户端行为
 

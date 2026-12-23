@@ -38,7 +38,7 @@ const LOGIN_TOOLBAR_SCRIPT: &str = r#"
 pub struct TaskControl { paused: AtomicBool, cancelled: AtomicBool, started: AtomicBool }
 impl TaskControl {fn new()->Self{Self{paused:AtomicBool::new(false),cancelled:AtomicBool::new(false),started:AtomicBool::new(false)}}}
 #[derive(Default)]
-pub struct Runtime { pub auth: Option<crate::platform::Auth>, pub courses: Vec<Value>, pub scanned: bool, pub scanning: bool, pub scan_error: String, pub login_status: String, pub login_window: Option<String>, pub transcript_window: Option<String>, pub controls: HashMap<String,Arc<TaskControl>> }
+pub struct Runtime { pub auth: Option<crate::platform::Auth>, pub courses: Vec<Value>, pub scanned: bool, pub scanning: bool, pub scan_error: String, pub login_status: String, pub login_window: Option<String>, pub transcript_window: Option<String>, pub controls: HashMap<String,Arc<TaskControl>>, transcript_lessons: HashMap<String, String> }
 pub struct AppState { pub library: Arc<RwLock<Arc<Library>>>, pub base: PathBuf, pub runtime: Arc<Mutex<Runtime>>, pub import_busy: Arc<AtomicBool>, pub download_gate: Arc<(Mutex<usize>,Condvar)>, pub download_enqueue: Mutex<()>, pub export_lock: Mutex<()> }
 fn text<'a>(v: &'a Value, key: &str) -> &'a str { v[key].as_str().unwrap_or("") }
 fn required<'a>(v: &'a Value,key:&str)->Result<&'a str,String>{v[key].as_str().filter(|s|!s.is_empty()).ok_or_else(||format!("缺少 {key}。"))}
@@ -78,6 +78,7 @@ fn dispatch(app:&AppHandle, lib:&Library, command:&str, data:&Value)->Result<Val
         "logout" => {let state=app.state::<AppState>();let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;runtime.auth=None;runtime.courses.clear();runtime.scanned=false;runtime.login_status.clear();drop(runtime);close_transcript_session(app);sync(app,lib)?;Ok(json!(true))}
         "scan" => scan(app,lib,data),
         "download" => download(app,lib,data),
+        "scanTranscriptSchedule" => scan_transcript_schedule(app, lib, data),
         "fetchTranscript" => fetch_transcript(app, lib, data),
         "exportTranscripts" => crate::transcript::export(data),
         "saveCourse" => {let mut input=data.clone();input["requireExisting"]=json!(data["id"].as_str().is_some_and(|id|!id.is_empty()));let c=lib.save_course(&input)?;sync(app,lib)?;Ok(c)}
@@ -363,7 +364,7 @@ fn check_login_cookies(app:&AppHandle,label:&str,manual:bool)->Result<bool,Strin
             if runtime.login_window.as_deref()!=Some(label){return Ok(false);}
             let fresh=runtime.auth.as_ref().is_none_or(|old|old.user!=auth.user||old.tenant!=auth.tenant||old.jwt!=auth.jwt);
             runtime.auth=Some(auth);runtime.login_window=None;runtime.login_status.clear();
-            if fresh{runtime.scanned=false;runtime.courses.clear();}
+            if fresh{runtime.scanned=false;runtime.courses.clear();runtime.transcript_lessons.clear();}
             (fresh, runtime.transcript_window.replace(label.to_owned()))};
         if let Ok(library)=state.library.read(){let _=sync(app,&library);}
         if newly_connected{let _=app.emit("notice","已连接学校平台，正在自动扫描课表。");}
@@ -382,10 +383,36 @@ fn check_login_cookies(app:&AppHandle,label:&str,manual:bool)->Result<bool,Strin
 }
 pub fn close_transcript_session(app: &AppHandle) {
     let label = app.state::<AppState>().runtime.lock().ok()
-        .and_then(|mut runtime| runtime.transcript_window.take());
+        .and_then(|mut runtime| {
+            runtime.transcript_lessons.clear();
+            runtime.transcript_window.take()
+        });
     if let Some(window) = label.and_then(|label| app.get_webview_window(&label)) {
         let _ = window.close();
     }
+}
+
+fn scan_transcript_schedule(app: &AppHandle, lib: &Library, data: &Value) -> Result<Value, String> {
+    let start = required(data, "start")?;
+    let end = required(data, "end")?;
+    let state = app.state::<AppState>();
+    let (auth, session) = {
+        let runtime = state.runtime.lock().map_err(|_| "运行状态无法读取。")?;
+        (
+            runtime.auth.clone().ok_or("请先连接学校平台。")?,
+            runtime.transcript_window.clone().ok_or("请先连接学校平台。")?,
+        )
+    };
+    let timeout = lib.setting("settings", json!({}))?["timeout"].as_u64().unwrap_or(30);
+    let lessons = crate::platform::scan(&auth, start, end, timeout)?;
+    let mut runtime = state.runtime.lock().map_err(|_| "运行状态无法读取。")?;
+    if runtime.auth.is_none() || runtime.transcript_window.as_deref() != Some(&session) {
+        return Err("登录状态已变更，请重新查找课次。".into());
+    }
+    for lesson in &lessons {
+        runtime.transcript_lessons.insert(required(lesson, "id")?.to_owned(), required(lesson, "sub_id")?.to_owned());
+    }
+    Ok(json!(lessons))
 }
 
 fn fetch_transcript(app: &AppHandle, lib: &Library, data: &Value) -> Result<Value, String> {
@@ -394,9 +421,10 @@ fn fetch_transcript(app: &AppHandle, lib: &Library, data: &Value) -> Result<Valu
     let (label, sub_id) = {
         let runtime = state.runtime.lock().map_err(|_| "运行状态无法读取。")?;
         let label = runtime.transcript_window.clone().ok_or("请先连接学校平台。")?;
-        let lesson = runtime.courses.iter().find(|row| row["id"] == id)
-            .ok_or("课次不在当前扫描结果中，请重新扫描。")?;
-        (label, required(lesson, "sub_id")?.to_owned())
+        let sub_id = runtime.transcript_lessons.get(id).map(String::as_str)
+            .or_else(|| runtime.courses.iter().find(|row| row["id"] == id).and_then(|row| row["sub_id"].as_str()))
+            .ok_or("课次不在当前扫描结果中，请重新查找。")?;
+        (label, sub_id.to_owned())
     };
     let window = app.get_webview_window(&label).ok_or("请重新连接学校平台。")?;
     let timeout = lib.setting("settings", json!({}))?["timeout"].as_u64().unwrap_or(30);
@@ -628,4 +656,34 @@ fn batch_export(app:&AppHandle,lib:&Library,data:&Value)->Result<Value,String>{
     }
     for id in ids {if export(app,lib,&json!({"id":id}),true)?==false{return Ok(json!(false));}}
     Ok(json!(true))
+}
+
+// Keep the checked Update in Tauri's resource table for the plugin's signed download and install.
+#[tauri::command]
+pub async fn check_release(webview: tauri::Webview, github: bool) -> Result<serde_json::Value, String> {
+    use tauri::{Manager, Url};
+    use tauri_plugin_updater::UpdaterExt;
+    if cfg!(debug_assertions) || webview.label() != "main" {
+        return Err("仅正式版主窗口可以检查更新。".into());
+    }
+    let endpoint = webview.config().plugins.0.get("updater")
+        .and_then(|config| config["endpoints"][usize::from(github)].as_str())
+        .ok_or("缺少更新源。")?;
+    let updater = webview.updater_builder()
+        .endpoints(vec![Url::parse(endpoint).map_err(|e| e.to_string())?])
+        .map_err(|e| e.to_string())?
+        .timeout(std::time::Duration::from_secs(if github { 20 } else { 8 }))
+        .build().map_err(|e| e.to_string())?;
+    let Some(update) = updater.check().await.map_err(|e| e.to_string())? else {
+        return Ok(serde_json::Value::Null);
+    };
+    if update.download_url.scheme() != "https" || update.signature.trim().is_empty() {
+        return Err("更新地址或签名无效。".into());
+    }
+    let mut metadata = serde_json::json!({
+        "currentVersion": update.current_version, "version": update.version,
+        "body": update.body, "rawJson": update.raw_json
+    });
+    metadata["rid"] = webview.resources_table().add(update).into();
+    Ok(metadata)
 }

@@ -11,7 +11,7 @@ v0.5.1 更名为“华工课栈”。打包专用配置使用 `src-tauri/windows
 - NSIS 安装配置、简体中文、Windows“已安装的应用”卸载登记及应用“关于”页卸载入口。卸载入口调用安装目录中的 `uninstall.exe`；源码开发版禁用。
 - NSIS 卸载向导自带“删除应用数据”选择项。默认保留用户数据；勾选后清理默认 AppData 目录，不清理外置资料库或导出的 PDF。
 - PDFium 随安装包作为只读资源放在程序目录，开发版仍从 `.tools/pdfium/` 读取。安装脚本会先校验 PDFium 下载包。
-- Tauri 签名更新器已连接到本仓库 GitHub Releases 的 `latest.json`。检查、下载进度和启动安装由“关于”页控制。更新包必须由同一密钥签名；标准 Tauri 更新器下载完整安装包，**当前没有真正的二进制差分更新**。
+- Tauri 签名更新器优先读取 [官网清单](https://keye.kovra.top/downloads/windows/latest.json)，检查失败时回退至 GitHub Releases。官网下载失败时仅重试 GitHub 上的同一版本。检查、下载进度和启动安装由“关于”页控制。更新包必须由同一密钥签名；标准 Tauri 更新器下载完整安装包，**当前没有真正的二进制差分更新**。
 - 安装版启动后默认在后台检查一次更新，网络失败静默处理。检测到新版本后显示更新对话框与左上角 `NEW`；忽略版本只停止该版本的自动弹窗，`NEW` 始终保留并可直接打开更新日志、下载与安装。稍后提醒延后 24 小时，设置页可关闭自动检查或恢复提醒。用户确认前不会自动下载或安装；后台任务未完成时不能重启安装。
 - 更新提醒偏好保存在应用数据根目录的 `update-settings.json`，独立于课程资料库，切换资料库不会重置偏好。开发构建不请求正式更新，也不允许执行正式更新安装。
 - `scripts/package.ps1` 可制作 NSIS 安装包；`scripts/release-manifest.ps1` 根据安装包及签名生成 `latest.json`。构建后须检查版本、签名、附件及更新清单；自动检查不能替代真实安装、卸载及跨版本升级验收。
@@ -26,3 +26,13 @@ v0.5.1 更名为“华工课栈”。打包专用配置使用 `src-tauri/windows
 默认 `bundle.active` 保持 `false`；只有 `scripts/package.ps1` 使用的专用配置将它设为 `true`。安装包位于 `.build/cargo/release/bundle/nsis/`，签名和 `latest.json` 同时生成。首次安装和基本运行已经过人工验证，卸载选项及跨版本应用内更新仍需继续验收。发布时须将安装包、同名 `.sig` 和 `latest.json` 一起作为同一版本 GitHub Release 的附件，版本标签为 `v<版本号>`；更新说明取自 `docs/releases/v<版本号>.md`，由 `scripts/release-manifest.ps1` 写入 `latest.json`，Release 正文使用同一文件。
 
 参考：[Tauri Windows 安装包](https://v2.tauri.app/distribute/windows-installer/)、[Tauri NSIS 配置](https://v2.tauri.app/reference/config/#nsisinstallermode)、[Microsoft 的应用数据目录建议](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/user-account-control-for-game-developers)。
+
+## 同步官网更新源
+
+打包同时生成 GitHub 用的 `latest.json` 和官网用的 `website-latest.json`。保留 GitHub 发布流程，旧客户端仍依靠它更新。每次将同一份签名安装包放到官网 `/downloads/windows/v<版本号>/Keye_<版本号>_x64-setup.exe` 后，在仓库根目录运行以下命令。
+
+```powershell
+pwsh -NoProfile -File .\scripts\publish-update-source.ps1
+```
+
+脚本验证两份清单、安装包签名和服务器文件哈希，将官网清单原子替换为 `/var/www/keye/downloads/windows/latest.json`，再从公网回读验证。官网正常返回当前版本时客户端不会再查询 GitHub，因此每次发版都要同步清单。

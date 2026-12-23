@@ -49,19 +49,48 @@ fn get_json(client:&Client,url:&str,params:&[(&str,&str)])->Result<Value,String>
     response.json().map_err(|e|e.to_string())
 }
 
+fn schedule_blocks(response: &Value) -> Result<&[Value], String> {
+    let code_ok = matches!(user_value(response, "code").as_deref(), Some("0" | "200"));
+    if (response.get("code").is_some() && !code_ok) || response["success"] == false {
+        return Err("平台未能返回课表，请检查登录状态后重试。".into());
+    }
+    let success = code_ok || response["success"] == true;
+    match response.get("result") {
+        Some(Value::Object(fields)) => match fields.get("list") {
+            Some(Value::Array(list)) => return Ok(list),
+            Some(Value::Null) => return Ok(&[]),
+            None if fields.is_empty() && success => return Ok(&[]),
+            _ => {}
+        },
+        Some(Value::Array(items)) if items.is_empty() => return Ok(&[]),
+        Some(Value::Null) if success => return Ok(&[]),
+        _ => {}
+    }
+    Err("课表数据不完整，请重新登录。".into())
+}
+
 pub fn scan(auth:&Auth,start:&str,end:&str,timeout:u64)->Result<Vec<Value>,String>{
+    let client=client(auth,timeout)?;
+    scan_weeks(auth, start, end, |a, b| {
+        get_json(&client,"https://video.jw.scut.edu.cn/courseapi/v2/schedule/get-week-schedules",&[
+            ("user_id",&auth.user),("tenant_id",&auth.tenant),("start_at",a),("end_at",b),("token",&auth.jwt)])
+    })
+}
+
+fn scan_weeks(
+    auth: &Auth, start: &str, end: &str,
+    mut fetch: impl FnMut(&str, &str) -> Result<Value, String>,
+) -> Result<Vec<Value>, String> {
     let mut day=NaiveDate::parse_from_str(start,"%Y-%m-%d").map_err(|_|"开始日期无效。")?;
     let final_day=NaiveDate::parse_from_str(end,"%Y-%m-%d").map_err(|_|"结束日期无效。")?;
     if final_day<day{return Err("开始日期不能晚于结束日期。".into());}
     if (final_day-day).num_days()>120{return Err("一次最多扫描 120 天课程。".into());}
-    let client=client(auth,timeout)?;
     let mut out=Vec::new();let mut seen=HashSet::new();
     while day<=final_day{
         let last=(day+Duration::days(6)).min(final_day);
         let a=day.format("%Y-%m-%d").to_string();let b=last.format("%Y-%m-%d").to_string();
-        let result=get_json(&client,"https://video.jw.scut.edu.cn/courseapi/v2/schedule/get-week-schedules",&[
-            ("user_id",&auth.user),("tenant_id",&auth.tenant),("start_at",&a),("end_at",&b),("token",&auth.jwt)])?;
-        let blocks=result["result"]["list"].as_array().ok_or("课表数据不完整，请重新登录。")?;
+        let result=fetch(&a, &b)?;
+        let blocks=schedule_blocks(&result)?;
         for block in blocks {let date=block["day"].as_str().unwrap_or("");for c in block["course"].as_array().into_iter().flatten(){
             let sub=user_value(c,"id").unwrap_or_default();if sub.is_empty()||!seen.insert(sub.clone()){continue;}
             let course_id=user_value(c,"course_id").unwrap_or_default();
@@ -203,6 +232,42 @@ pub fn download_images(client:&Client,urls:&[String],directory:&PathBuf,log_path
 mod tests {
     use super::*;
     use std::{io::Read,net::{TcpListener,TcpStream},thread};
+
+    #[test]
+    fn scan_keeps_lessons_before_and_after_an_empty_week() {
+        let auth = Auth { cookie: "".into(), jwt: "".into(), user: "u".into(), tenant: "t".into() };
+        let lessons = scan_weeks(&auth, "2026-01-01", "2026-01-21", |day, _| {
+            if day == "2026-01-08" {
+                return Ok(json!({"code":0,"result":{"list":null}}));
+            }
+            Ok(json!({"code":0,"result":{"list":[{"day":day,"course":[{"id":day}]}]}}))
+        }).unwrap();
+        assert_eq!(lessons.len(), 2);
+        assert_eq!(lessons[0]["day"], "2026-01-01");
+        assert_eq!(lessons[1]["day"], "2026-01-15");
+    }
+
+    #[test]
+    fn schedule_accepts_empty_weeks() {
+        for response in [
+            json!({"result":{"list":[]}}), json!({"result":{"list":null}}),
+            json!({"code":0,"result":{}}), json!({"code":0,"result":null}),
+            json!({"result":[]}), json!({"code":"200","result":{}}),
+        ] {
+            assert!(schedule_blocks(&response).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn schedule_rejects_errors_and_incomplete_data() {
+        for response in [
+            json!({}), json!({"code":0}), json!({"code":401,"result":{"list":[]}}),
+            json!({"code":0,"result":{"unexpected":true}}),
+            json!({"success":false,"result":[]}), json!({"code":0,"result":{"list":"bad"}}),
+        ] {
+            assert!(schedule_blocks(&response).is_err());
+        }
+    }
 
     #[test]
     fn transcript_extracts_original_text_in_source_order() {

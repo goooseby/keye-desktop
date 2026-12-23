@@ -12,7 +12,10 @@ test('release version agrees across npm Rust lockfiles and Tauri',()=>{
 });
 test('brand rename preserves data identity and the original update trust chain',()=>{
   assert.equal(config.productName,'华工课栈');assert.equal(config.identifier,'io.github.goooseby.keye.desktop');
-  assert.deepEqual(config.plugins.updater.endpoints,['https://github.com/goooseby/keye-desktop/releases/latest/download/latest.json']);
+  assert.deepEqual(config.plugins.updater.endpoints,[
+    'https://keye.kovra.top/downloads/windows/latest.json',
+    'https://github.com/goooseby/keye-desktop/releases/latest/download/latest.json'
+  ]);
   assert.equal(createHash('sha256').update(config.plugins.updater.pubkey).digest('hex'),'3ea979f95135c375fec7278a67e96dfdd6a4871d33e07588f25cbacef135d2d2');
 });
 test('installer uses the pinned upstream template with only two legacy registry identities changed',()=>{

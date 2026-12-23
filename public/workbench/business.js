@@ -126,7 +126,7 @@ const WorkbenchBusiness = (() => {
     }
     return `<svg class="slide-art live-slide" data-media-key="${escapeHtml(key)}" data-media-crop='${crop?JSON.stringify(crop):''}' viewBox="${view}" role="img" aria-label="${escapeHtml(file.title)}，第 ${page} 页" style="aspect-ratio:${crop?crop.w*w/(crop.h*h):w/h}"><image width="${w}" height="${h}" href="${escapeHtml(src)}" preserveAspectRatio="xMidYMid meet"/></svg>`;
   }
-  function scanRows(){return (snapshot?.courses||[]).map(row=>({...row,name:row.title,title:'课次 '+row.sub_id,date:row.day,pages:null}));}
+  function scanRows(rows=snapshot?.courses||[]){return rows.map(row=>({...row,name:row.title,title:'课次 '+row.sub_id,date:row.day,pages:null}));}
   function coursePending(id){const lesson=snapshot.courses.find(course=>course.id===id);return (snapshot.pendingCourseDeletions||[]).some(op=>op.courseId===lesson?.groupId);}
   function unavailable(id){return snapshot.materials.some(m=>m.sourceKey===id)||snapshot.tasks.some(t=>t.sourceKey===id&&['queued','running','paused'].includes(t.status))||coursePending(id);}
   async function saveSetting(data){return execute('settings',data);}
@@ -188,7 +188,12 @@ const WorkbenchBusiness = (() => {
     connect:()=>execute(ui.connected?'logout':'login'),reconnect:()=>execute('login'),
     'login-home':()=>execute('loginControl',{action:'home'}),'login-reload':()=>execute('loginControl',{action:'reload'}),'login-check':async()=>{const found=await execute('loginControl',{action:'check'});if(found===false)notify('尚未检测到完整登录状态，请继续在登录窗口操作。');},
     scan:runScan,
-    'transcript-tool':()=>openTranscriptTool(call, ui.scanned ? scanRows() : [], ui.connected),
+    'transcript-tool':()=>openTranscriptTool(call, {
+      start: ui.scanStart, end: ui.scanEnd,
+      rows: ui.scanned ? scanRows() : null,
+      connected: ui.connected,
+      scan: async range => scanRows(await call('scanTranscriptSchedule', range)),
+    }),
     download:async()=>{const ids=[...ui.scanSelected].filter(id=>!unavailable(id));if(!ids.length)return;const result=await execute('download',{ids,direct:!!ui.scanDirectExport});if(result){ui.scanSelected.clear();navigate('tasks');}},
     pause:el=>execute('task',{id:el.dataset.taskId,action:'toggle'}),'cancel-task':el=>execute('task',{id:el.dataset.taskId,action:'cancel'}),'retry-task':el=>execute('task',{id:el.dataset.taskId,action:'retry'}),
     'open-output':el=>execute('openExport',{id:el.dataset.targetFile}),

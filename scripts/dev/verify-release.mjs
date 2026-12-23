@@ -12,6 +12,12 @@ const platform=manifest.platforms['windows-x86_64'];
 assert.equal(manifest.version,config.version);assert.equal(manifest.size,file.length);
 assert.equal(platform.url,'https://github.com/goooseby/keye-desktop/releases/download/v'+config.version+'/'+name);
 assert.equal(platform.signature,encoded);
+const website=JSON.parse(fs.readFileSync(path.join(dir,'website-latest.json'),'utf8'));
+assert.deepEqual(website,{
+  ...manifest, platforms:{'windows-x86_64':{
+    ...platform,url:'https://keye.kovra.top/downloads/windows/v'+config.version+'/'+name
+  }}
+});
 assert.equal(manifest.notes,fs.readFileSync('docs/releases/v'+config.version+'.md','utf8').trim());
 const keyLines=Buffer.from(config.plugins.updater.pubkey,'base64').toString('utf8').trim().split(/\r?\n/);
 const keyBytes=Buffer.from(keyLines[1],'base64');
