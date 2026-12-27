@@ -78,17 +78,43 @@ const Reader = (() => {
           <div class="reader-tool-group">${btn('select','选择','select')}${btn('shapes','图形','rect','aria-haspopup="true" aria-expanded="false"')}${btn('text','文字','text','aria-haspopup="true" aria-expanded="false"')}<div class="reader-options" hidden></div></div>
           <div class="reader-toolbar-start">${btn('undo','撤销','undo','class="reader-icon"')}${btn('redo','重做','redo','class="reader-icon"')}</div>
           <div class="reader-toolbar-end">${btn('delete','删除标注','trash','class="reader-icon"')}${btn('visibility','显示标注','eye','class="reader-icon"')}${btn('crop','裁剪','crop','class="reader-icon"')}</div>
+          <div class="reader-page-tools">
+            <button data-reader="kept" type="button">${icon('check')}仅保留页</button>
+            <button data-reader="exclude" type="button" aria-keyshortcuts="E"></button>
+          </div>
         </div>
-        <div class="reader-body"><aside class="reader-nav" aria-label="页面导航"><div class="reader-nav-heading">页面<span></span></div><div class="reader-thumbnails"></div></aside><div class="viewer-stage reader-stage" tabindex="-1" aria-label="课件页面"><div class="page-surface"></div></div></div>
+        <div class="reader-body"><aside class="reader-nav" aria-label="页面导航"><div class="reader-nav-heading"><strong>页面</strong><span></span></div><div class="reader-thumbnails"></div></aside><div class="viewer-stage reader-stage" tabindex="-1" aria-label="课件页面"><div class="page-surface"></div></div></div>
         <footer class="reader-footer"><div class="reader-document-state"><button class="reader-save" data-reader="retry" aria-live="polite"></button><span class="reader-page-state"></span><span class="reader-count"></span></div><div class="reader-paging">${button('','previous','left','icon-button','aria-label="上一页"')}<label><input class="reader-page-input" type="number" min="1" aria-label="跳转页码"><span></span></label>${button('','next','right','icon-button','aria-label="下一页"')}</div><span class="reader-tool-hint"></span><div class="reader-zoom">${btn('zoom-out','缩小',null)}<button data-reader="fit" class="reader-zoom-value" title="点击适应窗口">适应</button>${btn('zoom-in','放大',null)}${btn('fit','适应窗口','fit','class="reader-icon"')}</div></footer>`;
       el('[data-reader="zoom-out"]').innerHTML='−';el('[data-reader="zoom-in"]').innerHTML='+';
       el('.reader-stage').addEventListener('wheel',event=>{if(event.ctrlKey||event.metaKey){event.preventDefault();zoom(event.deltaY<0?.2:-.2);}},{passive:false});
-      el('.reader-page-input').addEventListener('change',event=>selectPage(Math.max(1,Math.min(currentFile().pages,Number(event.target.value)||ui.current))));
+      el('.reader-stage').addEventListener('contextmenu',event=>{
+        if(event.target.closest('.page-surface')&&!event.target.closest('textarea'))event.preventDefault();
+      });
+      const input=el('.reader-page-input');
+      input.addEventListener('change',()=>{
+        const requested=Number(input.value)||ui.current;
+        selectPage(requested);
+        if(ui.onlyKept&&currentFile().excluded.has(requested))notify(`第 ${requested} 页已排除，已跳至第 ${ui.current} 页。`);
+      });
+      input.addEventListener('keydown',event=>{
+        if(event.key==='Escape')input.value=ui.current;
+        if(['Enter','Escape'].includes(event.key)){event.preventDefault();el('.reader-stage').focus();}
+      });
       observer?.disconnect();observer=new ResizeObserver(()=>fit());observer.observe(el('.reader-stage'));
     }
     el('.reader-title').textContent=file.title;el('.reader-title').title=file.title;
     el('.reader-page-input').value=ui.current;el('.reader-page-input').max=file.pages;
-    el('.reader-paging label span').textContent='/ '+file.pages;
+    el('.reader-paging label span').textContent='/ '+file.pages+(ui.onlyKept?` · 保留 ${file.pages-file.excluded.size} 页`:'');
+    el('.reader-page-input').title='跳转到原始页码';
+    const filter=el('[data-reader="kept"]'),toggle=el('[data-reader="exclude"]');
+    filter.setAttribute('aria-pressed',String(ui.onlyKept));
+    filter.disabled=!reviewPagesAvailable();
+    filter.title=filter.disabled?'没有保留页，请先恢复页面':ui.onlyKept?'显示全部页面':'跳过已排除的页面';
+    const excluded=file.excluded.has(ui.current);
+    toggle.disabled=WorkbenchBusiness.enabled&&WorkbenchBusiness.missing(file,ui.current);
+    toggle.innerHTML=icon(excluded?'refresh':'minus')+(excluded?'恢复此页':'排除此页');
+    toggle.title=toggle.disabled?'原始页面缺失':excluded?'恢复到 PDF（E）':'从 PDF 排除，保留原页（E）';
+    toggle.classList.toggle('restore',excluded);
     el('[data-action="previous"]').disabled=stepTarget(-1)===null;el('[data-action="next"]').disabled=stepTarget(1)===null;
     el('.reader-page-state').textContent=file.excluded.has(ui.current)?'已排除':file.crops.has(ui.current)?'已裁剪 · 保留页':'保留页';
     const surface=el('.page-surface'),key=JSON.stringify([file.id,ui.current,file.crops.get(ui.current),WorkbenchBusiness.snapshot?.settings.libraryDir]);
@@ -103,17 +129,18 @@ const Reader = (() => {
   function navigation(file){
     el('.reader-nav').hidden=!state.nav;
     document.querySelector('#viewer').classList.toggle('reader-nav-hidden',!state.nav);
-    const list=el('.reader-thumbnails'),signature=file.id+':'+file.pages+':'+JSON.stringify([...file.excluded])+':'+JSON.stringify([...file.crops]);
+    const list=el('.reader-thumbnails'),signature=file.id+':'+ui.onlyKept+':'+file.pages+':'+JSON.stringify([...file.excluded])+':'+JSON.stringify([...file.crops]);
     if(list.dataset.key!==signature){
       thumbObserver?.disconnect();
       list.dataset.key=signature;
-      list.innerHTML=Array.from({length:file.pages},(_,n)=>`<button class="reader-thumb" data-reader-page="${n+1}" aria-label="第 ${n+1} 页${file.excluded.has(n+1)?'，已排除':''}"><div class="reader-thumb-art">${WorkbenchBusiness.enabled?ReviewMedia.canvas():slideSvg(file,n+1)}</div><span>${String(n+1).padStart(2,'0')}<small>${file.excluded.has(n+1)?'已排除':file.crops.has(n+1)?'已裁剪':''}</small></span></button>`).join('');
+      list.innerHTML=reviewPages().map(page=>`<button class="reader-thumb${file.excluded.has(page)?' excluded':''}" data-reader-page="${page}" aria-label="第 ${page} 页${file.excluded.has(page)?'，已排除':''}"><div class="reader-thumb-art">${WorkbenchBusiness.enabled?ReviewMedia.canvas():slideSvg(file,page)}</div><span>${String(page).padStart(2,'0')}<small>${file.excluded.has(page)?'已排除':file.crops.has(page)?'已裁剪':''}</small></span></button>`).join('');
       if(WorkbenchBusiness.enabled){
         thumbObserver=new IntersectionObserver(entries=>entries.forEach(entry=>{if(entry.isIntersecting){thumbObserver.unobserve(entry.target);ReviewMedia.thumbnail(entry.target.querySelector('.reader-thumb-art'),file,Number(entry.target.dataset.readerPage));}}),{root:list,rootMargin:'100px'});
         list.querySelectorAll('.reader-thumb').forEach(thumb=>thumbObserver.observe(thumb));
       }
     }
-    el('.reader-nav-heading span').textContent=file.pages+' 页';
+    el('.reader-nav-heading strong').textContent=ui.onlyKept?'保留页':'页面';
+    el('.reader-nav-heading span').textContent=(ui.onlyKept?file.pages-file.excluded.size:file.pages)+' 页';
     list.querySelectorAll('.reader-thumb').forEach(thumb=>{const current=Number(thumb.dataset.readerPage)===ui.current;thumb.classList.toggle('current',current);thumb.setAttribute('aria-current',String(current));});
   }
   function geometry(){
@@ -237,6 +264,12 @@ const Reader = (() => {
   }
   function action(name){
     finishText();
+    if(name==='kept'||name==='exclude'){
+      state.popup=null;cancelGesture();syncTools();
+      if(name==='kept')setPageFilter(!ui.onlyKept);
+      else setExcluded(!currentFile().excluded.has(ui.current));
+      return;
+    }
     if(name==='nav'){state.nav=!state.nav;navigation(currentFile());fit();}
     if(['select','shapes','text'].includes(name)){
       cancelGesture();state.tool=name==='shapes'?'shape':name;state.visible=true;

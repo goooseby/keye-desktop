@@ -77,6 +77,8 @@ const WorkbenchBusiness = (() => {
   }
   function syncSaving(){
     document.querySelectorAll('.save-state').forEach(el=>el.innerHTML=icon(busy?'clock':'check')+(busy?'正在保存…':'更改已保存'));
+    const pageToggle=document.querySelector('#viewer [data-reader=exclude]');
+    if(pageToggle&&ui.openFile&&currentFile())pageToggle.disabled=busy||missing(currentFile(),ui.current);
     const status=document.querySelector('.app-status > span');if(status&&ui.page==='editor')status.textContent=busy?'正在保存…':'更改已保存';
     document.querySelectorAll('[data-action="complete"],[data-action="export-current"],[data-action="exclude"],[data-action="exclude-selected"],[data-action="restore-selected-pages"],[data-action="undo"],[data-action="crop"],[data-action="reset-crop"],[data-action="crop-all"],[data-action="crop-selected"]').forEach(control=>{
       if(busy){if(!('saveDisabled' in control.dataset))control.dataset.saveDisabled=String(control.disabled);control.disabled=true;}
@@ -84,14 +86,14 @@ const WorkbenchBusiness = (() => {
     });
   }
   function canLeave(){if(busy){notify('操作正在进行，请稍候再切换或关闭。');return false;}return true;}
-  async function commit(file,excluded,crops,{undo=false,finish=false}={}){
+  async function commit(file,excluded,crops,{undo=false,finish=false,quiet=false}={}){
     if(busy)return false;
     const previous={excluded:new Set(file.excluded),crops:new Map([...file.crops].map(([p,r])=>[p,{...r}]))};
     const result=await execute('pageState',WorkbenchModel.pageState(file,excluded,crops),()=>{
       if(undo)file.history.pop();else file.history.push(previous);
       reviewUi.selected.clear();if(finish)ui.crop=null;
     });
-    if(result)notify(undo?'已撤销上次修改。':'修改已保存，原始页面保留。','success');
+    if(result&&!quiet)notify(undo?'已撤销上次修改。':'修改已保存，原始页面保留。','success');
     return result;
   }
   function pageVisited(id,page){

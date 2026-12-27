@@ -26,6 +26,14 @@ function pageReviewHeading(file) {
   </div>`;
 }
 function renderEditor() {
+  if(ui.onlyKept&&currentFile().excluded.has(ui.current)){
+    const target=stepTarget(1)??stepTarget(-1);
+    if(target!==null)rememberPage(target);
+    else if(viewerOpen()){
+      ui.onlyKept=false;
+      notify('已无保留页，已切回全部页面。');
+    }
+  }
   const file=currentFile(), pages=reviewPages(), count=reviewUi.selected.size;
   document.querySelector('#page').innerHTML=pageReviewHeading(file)+`
     <div class="toolbar review-toolbar">
@@ -78,12 +86,19 @@ function previewMarkup(file) {
     </div>
     <div class="shortcuts"><kbd>←</kbd> <kbd>→</kbd> 翻页　<kbd>E</kbd> 排除 / 恢复<br><kbd>Shift</kbd> 连选　<kbd>Ctrl Z</kbd> 撤销</div>`;
 }
+function rememberPage(page) {
+  ui.current=page;
+  currentFile().lastPage=page;
+  if(WorkbenchBusiness.enabled)WorkbenchBusiness.pageVisited(ui.openFile,page);
+}
 function selectPage(page) {
   if(!Number.isFinite(page))return;
   if(viewerOpen()){Reader.finishText();Reader.cancelGesture();}
-  ui.current=Math.max(1,Math.min(currentFile().pages,Math.trunc(page)));
-  currentFile().lastPage=ui.current;
-  if(WorkbenchBusiness.enabled)WorkbenchBusiness.pageVisited(ui.openFile,ui.current);
+  const target=Math.max(1,Math.min(currentFile().pages,Math.trunc(page)));
+  if(ui.onlyKept&&currentFile().excluded.has(target)){
+    const direction=target<ui.current?-1:1;
+    rememberPage(stepTarget(direction,target)??stepTarget(-direction,target)??ui.current);
+  }else rememberPage(target);
   if(viewerOpen()){ui.crop=null;renderViewer();}
   else {
     document.querySelectorAll('[data-page-tile]').forEach(tile=>{
@@ -109,8 +124,8 @@ function syncReviewStatus() {
   const status=document.querySelector('.app-status');
   if(status&&ui.page==='editor')status.querySelectorAll('span')[1].textContent=`第 ${ui.current} 页 · 保留 ${currentFile().pages-currentFile().excluded.size} / ${currentFile().pages} 页`;
 }
-function stepTarget(delta) {
-  let page=ui.current+delta;
+function stepTarget(delta,from=ui.current) {
+  let page=from+delta;
   while(ui.onlyKept&&currentFile().excluded.has(page))page+=delta;
   return page>=1&&page<=currentFile().pages?page:null;
 }
@@ -120,9 +135,13 @@ function stepPage(delta) {
   if(!viewerOpen())document.querySelector(`[data-page-tile="${page}"]`)?.scrollIntoView({block:'nearest'});
 }
 function setPageFilter(kept) {
+  if(viewerOpen()&&kept&&!reviewPagesAvailable())return;
   ui.onlyKept=kept;
   reviewUi.selected=new Set([...reviewUi.selected].filter(page=>!kept||!currentFile().excluded.has(page)));
   reviewUi.scrolls.set(currentFile().id+':'+kept,0);render();
+}
+function reviewPagesAvailable(){
+  return currentFile().excluded.size<currentFile().pages;
 }
 function selectReviewPage(page,checked,shift) {
   const pages=reviewPages();
@@ -176,11 +195,18 @@ function recordChange() {
 function mutatePages(pages,excluded) {
   const file=currentFile(), changed=pages.filter(page=>page>=1&&page<=file.pages&&file.excluded.has(page)!==excluded&&(!WorkbenchBusiness.enabled||!WorkbenchBusiness.missing(file,page)));
   if(!changed.length)return;
-  if(WorkbenchBusiness.enabled){const next=new Set(file.excluded);changed.forEach(page=>excluded?next.add(page):next.delete(page));return WorkbenchBusiness.commit(file,next,file.crops);}
+  if(WorkbenchBusiness.enabled){const next=new Set(file.excluded);changed.forEach(page=>excluded?next.add(page):next.delete(page));return WorkbenchBusiness.commit(file,next,file.crops,{quiet:viewerOpen()});}
   recordChange();changed.forEach(page=>excluded?file.excluded.add(page):file.excluded.delete(page));
   reviewUi.selected.clear();ui.crop=null;refreshReview();
 }
-function setExcluded(excluded) {mutatePages([ui.current],excluded);}
+function setExcluded(excluded) {
+  if(viewerOpen()){
+    if(WorkbenchBusiness.busy)return notify('正在保存，请稍后再试。');
+    Reader.finishText();
+    Reader.cancelGesture();
+  }
+  return mutatePages([ui.current],excluded);
+}
 function undo() {
   if(WorkbenchBusiness.enabled){const file=currentFile(),previous=file.history.at(-1);if(previous)return WorkbenchBusiness.commit(file,previous.excluded,previous.crops,{undo:true,finish:true});return;}
   const file=currentFile(), previous=file.history.pop();if(!previous)return;
@@ -188,6 +214,7 @@ function undo() {
   notify('已撤销上次页面操作。');
 }
 function showViewer() {
+  if(ui.onlyKept&&!reviewPagesAvailable())setPageFilter(false);
   const viewer=document.querySelector('#viewer');
   const opening=!viewer.open;
   renderViewer();if(opening)viewer.showModal();
@@ -344,8 +371,11 @@ function handleReviewKey(event) {
     if(event.key==='Escape'){event.preventDefault();ui.crop=null;renderViewer();}
     return;
   }
-  if(event.key==='ArrowRight'){event.preventDefault();stepPage(1);}
-  if(event.key==='ArrowLeft'){event.preventDefault();stepPage(-1);}
-  if(event.key.toLowerCase()==='e'){event.preventDefault();setExcluded(!currentFile().excluded.has(ui.current));}
+  if(event.key==='ArrowRight'||(viewerOpen()&&event.key==='PageDown')){event.preventDefault();stepPage(1);}
+  if(event.key==='ArrowLeft'||(viewerOpen()&&event.key==='PageUp')){event.preventDefault();stepPage(-1);}
+  if(viewerOpen()&&['Home','End'].includes(event.key)){
+    event.preventDefault();selectPage(event.key==='Home'?1:currentFile().pages);
+  }
+  if(event.key.toLowerCase()==='e'){event.preventDefault();if(!event.repeat)setExcluded(!currentFile().excluded.has(ui.current));}
   if(event.key.toLowerCase()==='c'){event.preventDefault();cropAction();}
 }

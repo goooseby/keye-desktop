@@ -57,3 +57,27 @@ body:has(#viewer[open]) .notification {inset:32px 12px auto auto;transform:none;
 @media(min-width:1400px){.viewer-dialog.reader-dialog{--reader-rail:140px}.reader-stage{padding:32px 44px 88px}}
 @media(max-width:730px){.reader-cropping .viewer-footer,.reader-cropping .crop-controls{flex-wrap:wrap}.reader-cropping .viewer-stage{padding:18px}.reader-count{display:none}}
 @media(max-width:650px){.viewer-dialog.reader-dialog{--reader-rail:96px}.reader-toolbar{gap:5px;padding:4px 5px}.reader-thumbnails{padding:4px 10px 16px}.reader-nav-heading{padding:17px 10px 14px}.reader-nav-heading span{display:none}.reader-stage{padding:25px 20px 78px}.reader-footer{padding:0 8px}.reader-page-state{display:none}.reader-tool-group{padding-left:5px}}
+.reader-page-tools {display:flex;align-items:center;gap:3px;border-left:1px solid #e4e8ee;padding-left:7px}
+.reader-toolbar .reader-page-tools button {font-size:12px;padding:0 6px}
+.reader-page-tools [data-reader=kept] .icon {border:1px solid var(--muted,#8897aa);border-radius:3px;width:13px;height:13px;stroke:transparent}
+.reader-toolbar .reader-page-tools [aria-pressed=true] {background:var(--accent-soft);color:var(--accent)}
+.reader-page-tools [aria-pressed=true] .icon {background:var(--accent);border-color:var(--accent);stroke:white;stroke-width:3}
+.reader-toolbar .reader-page-tools .restore {color:#12724b;background:#ecf7f1}
+@media(max-width:620px){.reader-toolbar .reader-page-tools button{padding:0 3px;font-size:11px}.reader-toolbar-end,.reader-toolbar-start,.reader-page-tools{padding-left:3px}}
+.reader-thumb.excluded .reader-thumb-art {opacity:.54}
+.reader-thumb.excluded small {color:var(--secondary)}
+.reader-paging .reader-page-input {width:36px;font-size:11px}
+.reader-paging label {font-size:11px;color:var(--secondary)}
+@media(max-width:550px){
+  .reader-dialog .reader-toolbar {left:50%}
+  .reader-dialog .reader-paging {left:50%}
+  .reader-zoom [data-reader=fit].reader-icon {display:none}
+}
+.reader-nav-heading strong {font-weight:500}
+@media(max-height:560px){.reader-dialog .reader-stage {padding-bottom:112px}}
+@media(max-width:470px){
+  .reader-toolbar {height:auto;flex-wrap:wrap;justify-content:center;width:310px}
+  .reader-page-tools {padding:0;border:0}
+  .reader-dialog .reader-stage {padding-bottom:145px}
+  .reader-paging {gap:1px}
+}

@@ -32,7 +32,7 @@ try{
   await check('reading title uses a narrow strip and tools remain compact',`document.querySelector('.reader-title').textContent===currentFile().title&&document.querySelector('.reader-titlebar').getBoundingClientRect().height===24&&document.querySelector('.reader-toolbar').clientHeight<=38&&[...document.querySelectorAll('.reader-toolbar button')].every(b=>b.getBoundingClientRect().height<=26)`);
   await check('reading surface follows the workbench light theme',`getComputedStyle(document.querySelector('.reader-stage')).backgroundColor===getComputedStyle(document.documentElement).backgroundColor`);
   await check('clean contextual tools',`document.querySelector('.reader-options').hidden`);
-  await check('annotation dock stays together below the fitted page',`(()=>{const dock=document.querySelector('.reader-toolbar').getBoundingClientRect(),page=document.querySelector('.reader-stage .page-surface').getBoundingClientRect(),paging=document.querySelector('.reader-paging').getBoundingClientRect();return dock.width<360&&dock.top>=page.bottom&&Math.abs(dock.x+dock.width/2-paging.x-paging.width/2)<2})()`);
+  await check('annotation and page tools stay below the fitted page',`(()=>{const dock=document.querySelector('.reader-toolbar').getBoundingClientRect(),page=document.querySelector('.reader-stage .page-surface').getBoundingClientRect(),paging=document.querySelector('.reader-paging').getBoundingClientRect();return dock.width<490&&dock.top>=page.bottom&&Math.abs(dock.x+dock.width/2-paging.x-paging.width/2)<2})()`);
   await run(`notify('检查阅读提示位置','success');return JSON.stringify(true)`);
   await check('notifications do not cover annotation tools',`(()=>{const n=document.querySelector('#notification').getBoundingClientRect(),dock=document.querySelector('.reader-toolbar').getBoundingClientRect();return n.bottom<dock.top})()`);
   await click('[data-reader="shapes"]');
@@ -91,6 +91,31 @@ try{
   await check('selected annotation deleted',`document.querySelectorAll('[data-annotation]').length===3`);
   await click('[data-reader="undo"]');await run(`await Reader.flush();return JSON.stringify(true)`);
   await screenshot('.build/workbench-review/reader-final.png');
+  const togglePage=async()=>{
+    await click('[data-reader="exclude"]');
+    for(let i=0;i<60&&await read('WorkbenchBusiness.busy');i++)await wait(50);
+    await check('page change saved','!WorkbenchBusiness.busy');
+  };
+  await click('[data-reader-page="2"]');
+  await togglePage();
+  await check('excluded page is recoverable',`currentFile().excluded.has(2)&&document.querySelector('[data-reader="exclude"]').textContent==='恢复此页'`);
+  await click('[data-reader="kept"]');
+  await check('filter moves off excluded page',`ui.onlyKept&&ui.current===3&&!document.querySelector('[data-reader-page="2"]')`);
+  await key('PageUp');
+  await check('previous skips excluded page','ui.current===1');
+  await key('ArrowRight');
+  await check('next skips excluded page','ui.current===3');
+  await togglePage();
+  await check('excluding moves to next kept page','ui.current===4&&currentFile().excluded.has(3)');
+  await togglePage();
+  await check('excluding last page falls back to earlier page','ui.current===1&&currentFile().excluded.has(4)');
+  await togglePage();
+  await check('empty filter returns to all pages',`!ui.onlyKept&&document.querySelectorAll('.reader-thumb').length===4&&document.querySelector('[data-reader="kept"]').disabled`);
+  for(const page of [1,2,3,4]){
+    await click(`[data-reader-page="${page}"]`);
+    await togglePage();
+  }
+  await check('restoring keeps annotations',`!currentFile().excluded.size&&document.querySelectorAll('.reader-thumb.excluded').length===0`);
   assert.deepEqual(errors,[],'no runtime exceptions');
   fs.writeFileSync('.build/workbench-review/reader-report.json',JSON.stringify({checks,errors},null,2));
   console.log(JSON.stringify({checks,errors},null,2));
