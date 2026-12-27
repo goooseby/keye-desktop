@@ -38,7 +38,7 @@ const LOGIN_TOOLBAR_SCRIPT: &str = r#"
 pub struct TaskControl { paused: AtomicBool, cancelled: AtomicBool, started: AtomicBool }
 impl TaskControl {fn new()->Self{Self{paused:AtomicBool::new(false),cancelled:AtomicBool::new(false),started:AtomicBool::new(false)}}}
 #[derive(Default)]
-pub struct Runtime { pub auth: Option<crate::platform::Auth>, pub courses: Vec<Value>, pub scanned: bool, pub scanning: bool, pub scan_error: String, pub login_status: String, pub login_window: Option<String>, pub transcript_window: Option<String>, pub controls: HashMap<String,Arc<TaskControl>>, transcript_lessons: HashMap<String, String> }
+pub struct Runtime { scan_generation: u64, pub auth: Option<crate::platform::Auth>, pub courses: Vec<Value>, pub scanned: bool, pub scanning: bool, pub scan_error: String, pub login_status: String, pub login_window: Option<String>, pub transcript_window: Option<String>, pub controls: HashMap<String,Arc<TaskControl>>, transcript_lessons: HashMap<String, String> }
 pub struct AppState { pub library: Arc<RwLock<Arc<Library>>>, pub base: PathBuf, pub runtime: Arc<Mutex<Runtime>>, pub import_busy: Arc<AtomicBool>, pub download_gate: Arc<(Mutex<usize>,Condvar)>, pub download_enqueue: Mutex<()>, pub export_lock: Mutex<()> }
 fn text<'a>(v: &'a Value, key: &str) -> &'a str { v[key].as_str().unwrap_or("") }
 fn required<'a>(v: &'a Value,key:&str)->Result<&'a str,String>{v[key].as_str().filter(|s|!s.is_empty()).ok_or_else(||format!("缺少 {key}。"))}
@@ -75,7 +75,7 @@ fn dispatch(app:&AppHandle, lib:&Library, command:&str, data:&Value)->Result<Val
         "updatePreferences" => {let state=app.state::<AppState>();Ok(json!(crate::updates::save(&state.base,data)?))}
         "login" => login(app,lib),
         "loginControl" => login_control(app,data),
-        "logout" => {let state=app.state::<AppState>();let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;runtime.auth=None;runtime.courses.clear();runtime.scanned=false;runtime.login_status.clear();drop(runtime);close_transcript_session(app);sync(app,lib)?;Ok(json!(true))}
+        "logout" => {let state=app.state::<AppState>();let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;runtime.auth=None;runtime.reset_schedule();runtime.login_status.clear();drop(runtime);close_transcript_session(app);sync(app,lib)?;Ok(json!(true))}
         "scan" => scan(app,lib,data),
         "download" => download(app,lib,data),
         "scanTranscriptSchedule" => scan_transcript_schedule(app, lib, data),
@@ -263,20 +263,98 @@ fn login(app:&AppHandle,lib:&Library)->Result<Value,String>{
     });
     Ok(json!(true))
 }
-fn scan(app:&AppHandle,lib:&Library,data:&Value)->Result<Value,String>{
-    let start=required(data,"start")?;let end=required(data,"end")?;
-    let state=app.state::<AppState>();
-    let auth={let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;
-        let auth=runtime.auth.clone().ok_or("请先连接学校平台。")?;
-        if runtime.scanning{return Err("正在扫描，请稍候。".into());}
-        runtime.scanning=true;runtime.scanned=false;runtime.scan_error.clear();auth};
-    sync(app,lib)?;
-    let timeout=lib.setting("settings",json!({}))?["timeout"].as_u64().unwrap_or(30);
-    let result=crate::platform::scan(&auth,start,end,timeout);
-    {let mut runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;runtime.scanning=false;
-        match &result {Ok(courses)=>{runtime.courses=courses.clone();runtime.scanned=true;},Err(error)=>{runtime.scan_error=error.clone();}}}
-    sync(app,lib)?;
-    result.map(|_|json!(true))
+impl Runtime {
+    fn reset_schedule(&mut self) {
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.courses.clear();
+        self.transcript_lessons.clear();
+        self.scan_error.clear();
+        self.scanning = false;
+        self.scanned = false;
+    }
+
+    fn begin_scan(&mut self) -> Result<(crate::platform::Auth, u64), String> {
+        let auth = self.auth.clone().ok_or("请先连接学校平台。")?;
+        if self.scanning { return Err("正在扫描，请稍候。".into()); }
+        self.scan_generation = self.scan_generation.wrapping_add(1);
+        self.scanning = true;
+        self.scanned = false;
+        self.courses.clear();
+        self.scan_error.clear();
+        Ok((auth, self.scan_generation))
+    }
+
+    fn finish_scan(&mut self, generation: u64, result: Result<Vec<Value>, String>) -> Result<(), String> {
+        if !self.scanning || generation != self.scan_generation {
+            return Err("登录状态已变更，请重新扫描。".into());
+        }
+        self.scanning = false;
+        match result {
+            Ok(courses) => {
+                self.courses = courses;
+                self.scanned = true;
+                Ok(())
+            }
+            Err(error) => {
+                self.scan_error = error.clone();
+                Err(error)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    fn connected() -> Runtime {
+        Runtime {
+            auth: Some(crate::platform::Auth {
+                user: "u".into(), tenant: "t".into(), jwt: String::new(), cookie: String::new(),
+            }),
+            ..Runtime::default()
+        }
+    }
+
+    #[test]
+    fn a_late_scan_cannot_replace_the_next_session() {
+        let mut state = connected();
+        let (_, old) = state.begin_scan().unwrap();
+        assert!(state.begin_scan().is_err());
+        state.reset_schedule();
+        let (_, new) = state.begin_scan().unwrap();
+        assert!(state.finish_scan(old, Ok(vec![json!({"id":"old"})])).is_err());
+        assert!(state.scanning && state.courses.is_empty());
+        state.finish_scan(new, Ok(vec![json!({"id":"new"})])).unwrap();
+        assert!(state.finish_scan(old, Err("late".into())).is_err());
+        assert_eq!(state.courses[0]["id"], "new");
+        assert!(state.scanned && !state.scanning && state.scan_error.is_empty());
+    }
+
+    #[test]
+    fn failed_scan_clears_previous_results_and_allows_empty_retry() {
+        let mut state = connected();
+        state.courses.push(json!({"id":"stale"}));
+        let (_, id) = state.begin_scan().unwrap();
+        assert!(state.finish_scan(id, Err("offline".into())).is_err());
+        assert!(!state.scanned && !state.scanning && state.courses.is_empty());
+        assert_eq!(state.scan_error, "offline");
+        let (_, retry) = state.begin_scan().unwrap();
+        state.finish_scan(retry, Ok(vec![])).unwrap();
+        assert!(state.scanned && state.courses.is_empty() && state.scan_error.is_empty());
+    }
+}
+
+fn scan(app: &AppHandle, lib: &Library, data: &Value) -> Result<Value, String> {
+    let start = required(data, "start")?;
+    let end = required(data, "end")?;
+    let state = app.state::<AppState>();
+    let timeout = lib.setting("settings", json!({}))?["timeout"].as_u64().unwrap_or(30);
+    let (auth, generation) = state.runtime.lock().map_err(|_| "运行状态无法读取。")?.begin_scan()?;
+    let result = sync(app, lib).and_then(|_| crate::platform::scan(&auth, start, end, timeout));
+    let completed = state.runtime.lock().map_err(|_| "运行状态无法读取。")?.finish_scan(generation, result);
+    sync(app, lib)?;
+    completed.map(|_| json!(true))
 }
 
 const MAX_COURSE_DOWNLOADS: usize = 4;
@@ -333,6 +411,9 @@ fn download(app:&AppHandle,lib:&Library,data:&Value)->Result<Value,String>{
     let pending:HashSet<String>=lib.tasks()?.iter().filter(|t|matches!(t["status"].as_str(),Some("queued"|"running"|"paused")))
         .filter_map(|t|t["sourceKey"].as_str().map(str::to_owned)).collect();
     let courses={let runtime=state.runtime.lock().map_err(|_|"运行状态无法读取。")?;
+        if !runtime.auth.as_ref().is_some_and(|a| a.user == auth.user && a.tenant == auth.tenant && a.jwt == auth.jwt) {
+            return Err("登录状态已变更，请重新选择课件。".into());
+        }
         runtime.courses.iter().filter(|c|ids.contains(&c["id"])&&!existing.contains(text(c,"id"))&&!pending.contains(text(c,"id"))).cloned().collect::<Vec<_>>()};
     let deleting=lib.pending_course_deletions()?;
     if courses.iter().any(|course|deleting.iter().any(|op|op["courseId"]==course["groupId"])){return Err("所选课程正在等待删除，请先撤销课程删除。".into());}
@@ -364,7 +445,7 @@ fn check_login_cookies(app:&AppHandle,label:&str,manual:bool)->Result<bool,Strin
             if runtime.login_window.as_deref()!=Some(label){return Ok(false);}
             let fresh=runtime.auth.as_ref().is_none_or(|old|old.user!=auth.user||old.tenant!=auth.tenant||old.jwt!=auth.jwt);
             runtime.auth=Some(auth);runtime.login_window=None;runtime.login_status.clear();
-            if fresh{runtime.scanned=false;runtime.courses.clear();runtime.transcript_lessons.clear();}
+            if fresh{runtime.reset_schedule();}
             (fresh, runtime.transcript_window.replace(label.to_owned()))};
         if let Ok(library)=state.library.read(){let _=sync(app,&library);}
         if newly_connected{let _=app.emit("notice","已连接学校平台，正在自动扫描课表。");}

@@ -43,16 +43,49 @@ pub fn client(auth:&Auth,timeout:u64)->Result<Client,String>{
 }
 
 fn get_json(client:&Client,url:&str,params:&[(&str,&str)])->Result<Value,String>{
-    let response=client.get(url).query(params).send().map_err(|_|"平台连接失败，请检查网络或重新登录。".to_string())?;
+    let send = || client.get(url).query(params).send();
+    let first = send();
+    let transient = match &first {
+        Err(e) => e.is_timeout() || e.is_connect(),
+        Ok(r) => matches!(r.status().as_u16(), 502..=504),
+    };
+    let response = if transient {
+        drop(first);
+        std::thread::sleep(StdDuration::from_millis(350));
+        send()
+    } else {
+        first
+    }.map_err(|_| "平台连接失败，请检查网络后重试。")?;
     if !response.status().is_success(){return Err(format!("平台请求失败（HTTP {}）。请检查登录状态和网络。",response.status()));}
-    if !response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v|v.to_str().ok()).unwrap_or("").contains("json") {return Err("平台返回了网页而不是数据，请重新登录。".into());}
-    response.json().map_err(|e|e.to_string())
+    let media_type = response.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok()).unwrap_or_default()
+        .split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    if !matches!(media_type.as_str(), "application/json" | "text/json") && !media_type.ends_with("+json") {
+        return Err("平台未返回 JSON 数据，请检查登录状态。".into());
+    }
+    // reqwest errors can include the query string, including the school token.
+    response.json().map_err(|_| "平台返回的数据无法解析，请稍后重试。".into())
 }
 
 fn schedule_blocks(response: &Value) -> Result<&[Value], String> {
     let code_ok = matches!(user_value(response, "code").as_deref(), Some("0" | "200"));
     if (response.get("code").is_some() && !code_ok) || response["success"] == false {
         return Err("平台未能返回课表，请检查登录状态后重试。".into());
+    }
+    // The schedule API reports an empty range as an application error inside HTTP 200.
+    let result = &response["result"];
+    let inner_code = user_value(result, "code");
+    if inner_code.as_deref() == Some("400") && result["msg"].as_str().map(str::trim) == Some("课表为空")
+        && (result["list"].is_null() || result["list"].as_array().is_some_and(Vec::is_empty))
+    {
+        return Ok(&[]);
+    }
+    if matches!(inner_code.as_deref(), Some("401" | "403")) {
+        return Err("课表访问被拒绝，请检查登录状态。".into());
+    }
+    if result["success"] == false || (result.get("code").is_some()
+        && !matches!(inner_code.as_deref(), Some("0" | "200"))) {
+        return Err("学校平台未能查询课表，请稍后重试。".into());
     }
     let success = code_ok || response["success"] == true;
     match response.get("result") {
@@ -66,7 +99,7 @@ fn schedule_blocks(response: &Value) -> Result<&[Value], String> {
         Some(Value::Null) if success => return Ok(&[]),
         _ => {}
     }
-    Err("课表数据不完整，请重新登录。".into())
+    Err("课表数据不完整，请稍后重新扫描。".into())
 }
 
 pub fn scan(auth:&Auth,start:&str,end:&str,timeout:u64)->Result<Vec<Value>,String>{
@@ -84,21 +117,35 @@ fn scan_weeks(
     let mut day=NaiveDate::parse_from_str(start,"%Y-%m-%d").map_err(|_|"开始日期无效。")?;
     let final_day=NaiveDate::parse_from_str(end,"%Y-%m-%d").map_err(|_|"结束日期无效。")?;
     if final_day<day{return Err("开始日期不能晚于结束日期。".into());}
-    if (final_day-day).num_days()>120{return Err("一次最多扫描 120 天课程。".into());}
+    if (final_day-day).num_days()>120{return Err("起止日期最多相差 120 天。".into());}
     let mut out=Vec::new();let mut seen=HashSet::new();
     while day<=final_day{
-        let last=(day+Duration::days(6)).min(final_day);
+        let last=day+Duration::days((final_day-day).num_days().min(6));
         let a=day.format("%Y-%m-%d").to_string();let b=last.format("%Y-%m-%d").to_string();
-        let result=fetch(&a, &b)?;
-        let blocks=schedule_blocks(&result)?;
-        for block in blocks {let date=block["day"].as_str().unwrap_or("");for c in block["course"].as_array().into_iter().flatten(){
-            let sub=user_value(c,"id").unwrap_or_default();if sub.is_empty()||!seen.insert(sub.clone()){continue;}
-            let course_id=user_value(c,"course_id").unwrap_or_default();
-            let title=c["course_title"].as_str().unwrap_or("未命名课程");
-            let cid=identity("scut",&[&auth.tenant,&auth.user,&course_id,&sub]);
-            let gid=identity("course",&[&auth.tenant,&auth.user,&course_id]);
-            out.push(json!({"id":cid,"groupId":gid,"title":title,"course_id":course_id,"sub_id":sub,"day":date,"topic":"课堂课件"}));
-        }}
+        let context = |err: String| format!("{a} 至 {b}：{err}");
+        let result=fetch(&a, &b).map_err(context)?;
+        for block in schedule_blocks(&result).map_err(context)? {
+            let invalid = || context("课次数据不完整，请重新扫描。".into());
+            let date = block["day"].as_str().ok_or_else(invalid)?;
+            let parsed = NaiveDate::parse_from_str(date, "%Y-%m-%d").map_err(|_| invalid())?;
+            if !(day..=last).contains(&parsed) { continue; }
+            let date = parsed.to_string();
+            let courses = match block.get("course") {
+                Some(Value::Array(rows)) => rows,
+                Some(Value::Null) => continue,
+                _ => return Err(invalid()),
+            };
+            for c in courses {
+                let sub = user_value(c,"id").filter(|s| !s.trim().is_empty()).ok_or_else(invalid)?;
+                let course_id = user_value(c,"course_id").filter(|s| !s.trim().is_empty()).ok_or_else(invalid)?;
+                if !seen.insert((course_id.clone(), sub.clone())) { continue; }
+                let title=c["course_title"].as_str().unwrap_or("未命名课程");
+                let cid=identity("scut",&[&auth.tenant,&auth.user,&course_id,&sub]);
+                let gid=identity("course",&[&auth.tenant,&auth.user,&course_id]);
+                out.push(json!({"id":cid,"groupId":gid,"title":title,"course_id":course_id,"sub_id":sub,"day":date,"topic":"课堂课件"}));
+            }
+        }
+        if last == final_day { break; }
         day=last+Duration::days(1);
     }
     out.sort_by(|a,b|a["day"].as_str().unwrap_or("").cmp(b["day"].as_str().unwrap_or("")));
@@ -233,14 +280,62 @@ mod tests {
     use super::*;
     use std::{io::Read,net::{TcpListener,TcpStream},thread};
 
+    fn test_auth() -> Auth {
+        Auth { cookie: String::new(), jwt: String::new(), user: "u".into(), tenant: "t".into() }
+    }
+
+    #[test]
+    fn schedule_splits_inclusive_dates_at_week_leap_and_year_boundaries() {
+        for (start, span) in [("2024-02-26", 7), ("2026-12-31", 0), ("2026-12-29", 120)] {
+            let mut next = NaiveDate::parse_from_str(start, "%Y-%m-%d").unwrap();
+            let end = next + Duration::days(span);
+            let rows = scan_weeks(&test_auth(), start, &end.to_string(), |a, b| {
+                assert_eq!(a, next.to_string());
+                let last = (next + Duration::days(6)).min(end);
+                assert_eq!(b, last.to_string());
+                next = last + Duration::days(1);
+                Ok(json!({"result":{"list":[]}}))
+            }).unwrap();
+            assert!(rows.is_empty());
+            assert_eq!(next, end + Duration::days(1));
+        }
+        for end in ["2025-12-31", "2026-02-29", "2026-05-02", ""] {
+            assert!(scan_weeks(&test_auth(), "2026-01-01", end, |_,_| panic!("unexpected request")).is_err());
+        }
+    }
+
+    #[test]
+    fn schedule_sorts_and_deduplicates_by_course_and_lesson() {
+        let response = json!({"result":{"list":[
+            {"day":"2026-01-03","course":[{"id":1,"course_id":1}]},
+            {"day":"2026-01-02","course":[{"id":2,"course_id":1},{"id":2,"course_id":2},{"id":"2","course_id":"1"}]},
+            {"day":"2026-01-01","course":[{"id":1,"course_id":1}]}
+        ]}});
+        let rows = scan_weeks(&test_auth(), "2026-01-01", "2026-01-02", |_,_| Ok(response.clone())).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["day"], "2026-01-01");
+        assert_ne!(rows[1]["id"], rows[2]["id"]);
+    }
+
+    #[test]
+    fn malformed_lesson_fails_the_whole_scan_with_the_affected_range() {
+        for course in [json!({}),json!([{"id":""}]),json!([{"id":1}])] {
+            let error = scan_weeks(&test_auth(), "2026-01-01", "2026-01-09", |a,_| {
+                let items = if a == "2026-01-01" { json!([{"id":1,"course_id":2}]) } else { course.clone() };
+                Ok(json!({"result":{"list":[{"day":a,"course":items}]}}))
+            }).unwrap_err();
+            assert!(error.contains("2026-01-08 至 2026-01-09"));
+        }
+    }
+
     #[test]
     fn scan_keeps_lessons_before_and_after_an_empty_week() {
-        let auth = Auth { cookie: "".into(), jwt: "".into(), user: "u".into(), tenant: "t".into() };
+        let auth = test_auth();
         let lessons = scan_weeks(&auth, "2026-01-01", "2026-01-21", |day, _| {
             if day == "2026-01-08" {
-                return Ok(json!({"code":0,"result":{"list":null}}));
+                return Ok(json!({"success":true,"result":{"code":400,"msg":"课表为空"}}));
             }
-            Ok(json!({"code":0,"result":{"list":[{"day":day,"course":[{"id":day}]}]}}))
+            Ok(json!({"code":0,"result":{"list":[{"day":day,"course":[{"id":day,"course_id":1}]}]}}))
         }).unwrap();
         assert_eq!(lessons.len(), 2);
         assert_eq!(lessons[0]["day"], "2026-01-01");
@@ -250,6 +345,8 @@ mod tests {
     #[test]
     fn schedule_accepts_empty_weeks() {
         for response in [
+            json!({"result":{"code":400,"msg":"课表为空","success":false}}),
+            json!({"success":true,"result":{"code":400,"msg":"课表为空"}}),
             json!({"result":{"list":[]}}), json!({"result":{"list":null}}),
             json!({"code":0,"result":{}}), json!({"code":0,"result":null}),
             json!({"result":[]}), json!({"code":"200","result":{}}),
@@ -261,6 +358,9 @@ mod tests {
     #[test]
     fn schedule_rejects_errors_and_incomplete_data() {
         for response in [
+            json!({"result":{"code":400,"msg":"参数错误","success":false,"list":[]}}),
+            json!({"success":true,"result":{"code":400,"msg":"参数错误"}}),
+            json!({"code":401,"result":{"code":400,"msg":"课表为空","success":false}}),
             json!({}), json!({"code":0}), json!({"code":401,"result":{"list":[]}}),
             json!({"code":0,"result":{"unexpected":true}}),
             json!({"success":false,"result":[]}), json!({"code":0,"result":{"list":"bad"}}),
@@ -305,6 +405,50 @@ mod tests {
             let n=stream.read(&mut buffer).ok()?;if n==0{return None;}request.extend_from_slice(&buffer[..n]);
         }
         Some(String::from_utf8_lossy(&request).into_owned())
+    }
+
+    #[test]
+    fn platform_retries_transient_errors_once_and_never_exposes_request_secrets() {
+        for (status, mime, expected, attempts) in [
+            (503, "application/json", "", 2),
+            (502, "application/json", "502", 2),
+            (401, "application/json", "401", 1),
+            (200, "text/html", "登录", 1),
+            (200, "application/json", "解析", 1),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let url = format!("http://{}/schedule", listener.local_addr().unwrap());
+            let server = thread::spawn(move || {
+                let deadline = Instant::now() + StdDuration::from_secs(8);
+                for attempt in 0..attempts {
+                    let mut stream = loop {
+                        match listener.accept() {
+                            Ok((stream, _)) => break stream,
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                                thread::sleep(StdDuration::from_millis(10)),
+                            Err(e) => panic!("expected request {attempt}: {e}"),
+                        }
+                    };
+                    read_request(&mut stream).unwrap();
+                    let (code, kind, body) = if status == 503 && attempt == 1 {
+                        (200, "Application/JSON; charset=utf-8", "{}")
+                    } else {
+                        (status, mime, "private-payload")
+                    };
+                    write!(stream, "HTTP/1.1 {code} Test\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }
+            });
+            let client = Client::builder().no_proxy().timeout(StdDuration::from_secs(3)).build().unwrap();
+            let result = get_json(&client, &url, &[("token", "private-query")]);
+            if expected.is_empty() {
+                assert_eq!(result.unwrap(), json!({}));
+            } else {
+                let message = result.unwrap_err();
+                assert!(message.contains(expected) && !message.contains("private-"), "{message}");
+            }
+            server.join().unwrap();
+        }
     }
 
     fn exercise(status:u16,content_type:&str,body:Vec<u8>,attempts:usize)->(Result<DownloadedPages,String>,String){
